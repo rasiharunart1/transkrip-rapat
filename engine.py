@@ -138,6 +138,13 @@ class Engine:
     def running(self):
         return self._thread is not None and self._thread.is_alive()
 
+    @staticmethod
+    def release_models():
+        """Lepas Whisper dari memori (mis. sebelum LLM memo dimuat). Dimuat ulang saat Mulai."""
+        import gc
+        Engine._model_cache.clear()
+        gc.collect()
+
     def _load_model(self):
         key = (self.cfg.model, self.cfg.device)
         if key not in Engine._model_cache:

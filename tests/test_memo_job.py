@@ -158,3 +158,22 @@ def test_default_deps_exist():
     for name in ("ensure_server", "ensure_model", "list_gpus", "free_ram_mb", "make_server",
                  "make_memo", "build_docx"):
         assert callable(getattr(d, name))
+
+
+def test_job_cancel_during_request_stops_server(tmp_path):
+    """Batal saat model sedang menjawab: server dihentikan, tidak dianggap GPU gagal."""
+    cancel = threading.Event()
+    deps, log = _deps()
+
+    def make_memo(lines, meta, client, on_progress, cancel_):
+        cancel.set()
+        for _ in range(50):                  # tunggu pengawas menghentikan server
+            if client.stopped:
+                raise ServerError("koneksi terputus")
+            threading.Event().wait(0.05)
+        raise AssertionError("server tidak dihentikan saat dibatalkan")
+
+    deps.make_memo = make_memo
+    with pytest.raises(Cancelled):
+        run_job(_req(tmp_path), lambda s: None, lambda *a: None, cancel, deps)
+    assert len(log.servers) == 1 and log.docx == []

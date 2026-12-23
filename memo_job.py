@@ -1,10 +1,11 @@
 """Satu pekerjaan "Buat Memo": unduh, pilih GPU/CPU dan model, jalankan llama-server, tulis .docx."""
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import llm
-from llm import MODELS, ServerError
+from llm import MODELS, Cancelled, ServerError
 from memo import MemoError, make_memo
 from memo_docx import build_docx
 
@@ -99,10 +100,24 @@ def run_job(req, on_status, on_download, cancel, deps=None):
             on_status(plan.note)
         on_status("Memuat model ringkasan")
         server = deps.make_server(plan.model_key, plan.ngl, plan.device)
+        done = threading.Event()
+
+        def watch():   # batal di tengah jawaban model: hentikan server agar permintaan putus
+            while not done.is_set():
+                if cancel.wait(0.2):
+                    server.stop()
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
         try:
             server.start(cancel)
             return deps.make_memo(req.lines, req.meta, server, on_status, cancel)
+        except ServerError:
+            if cancel.is_set():
+                raise Cancelled()
+            raise
         finally:
+            done.set()
             server.stop()
 
     try:

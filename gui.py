@@ -8,8 +8,9 @@ import math
 import os
 import sys
 import tempfile
+import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,14 +18,18 @@ from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QGuiApplication, QKeySequence, QShortcut,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLength,
                            QTextTableFormat, QTextFrameFormat)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QMainWindow, QProgressBar, QPushButton,
+                               QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QTextBrowser,
                                QVBoxLayout, QWidget)
 
 from diarize import SpeakerTracker
 from engine import Engine, list_devices
+import llm
+from memo import Line, MemoError, date_from_path, make_meta, parse_transcript
+from memo_job import JobRequest, run_job
 
 from paths import DEFAULT_TRANSCRIPT_DIR
 
@@ -163,6 +168,10 @@ class Bridge(QObject):
     stopped = Signal()
     pending = Signal(int)
     tuning = Signal(str, float, float, float)
+    memo_status = Signal(str)
+    memo_download = Signal(str, object, object)   # byte bisa > 2 GB, terlalu besar untuk int Qt
+    memo_done = Signal(str)
+    memo_failed = Signal(str, bool)               # pesan, dibatalkan
 
 
 class Transcript(QTextBrowser):
@@ -301,6 +310,9 @@ class MainWindow(QMainWindow):
         self.rename_timer = QTimer(self, singleShot=True, interval=300,
                                    timeout=self.apply_names)
         self.loopbacks, self.inputs = [], []
+        self.loaded_path = None   # file transkrip yang dibuka lewat "Buka transkrip…"
+        self.memo_thread = None
+        self.memo_cancel = None
 
         self.setWindowTitle("Transkrip Rapat")
         self.resize(1100, 700)
@@ -314,6 +326,10 @@ class MainWindow(QMainWindow):
         self.bridge.stopped.connect(self.on_stopped)
         self.bridge.pending.connect(self.on_pending)
         self.bridge.tuning.connect(self.on_tuning)
+        self.bridge.memo_status.connect(lambda t: self.set_status(t))
+        self.bridge.memo_download.connect(self.on_memo_download)
+        self.bridge.memo_done.connect(self.on_memo_done)
+        self.bridge.memo_failed.connect(self.on_memo_failed)
         self.live_tuning = {}     # label -> (jeda, potongan maks, ambang) dari mode otomatis
 
         self.transcript = Transcript(THEMES[self.theme])
@@ -340,6 +356,7 @@ class MainWindow(QMainWindow):
         self.load_settings()
         self.refresh_devices()
         self.apply_theme()
+        self._sync_memo_btn()
 
     # ---------- tata letak ----------
     def _build_topbar(self):
@@ -365,6 +382,12 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.rec_text)
         lay.addStretch(1)
 
+        self.memo_btn = QPushButton("Buat Memo")
+        self.memo_btn.setToolTip("Buat memo rapat Word dari transkrip")
+        self.memo_btn.clicked.connect(self.memo_clicked)
+        self.open_btn = QPushButton("Buka transkrip…")
+        self.open_btn.setToolTip("Buka file transkrip .txt lama, misalnya untuk dibuat memonya")
+        self.open_btn.clicked.connect(self.open_transcript)
         copy_btn = QPushButton("Salin")
         copy_btn.setToolTip("Salin seluruh transkrip ke clipboard")
         copy_btn.clicked.connect(self.copy_all)
@@ -379,7 +402,7 @@ class MainWindow(QMainWindow):
         self.panel_btn.setShortcut("Ctrl+,")
         self.panel_btn.setToolTip("Tampilkan atau sembunyikan pengaturan (Ctrl+,)")
         self.panel_btn.toggled.connect(lambda on: self.panel.setVisible(on))
-        for b in (copy_btn, save_btn, clear_btn, self.panel_btn):
+        for b in (self.memo_btn, self.open_btn, copy_btn, save_btn, clear_btn, self.panel_btn):
             lay.addWidget(b)
         return bar
 
@@ -458,7 +481,7 @@ class MainWindow(QMainWindow):
         self.device_combo = compact_combo()
         self.device_combo.addItem("CPU", "cpu")
         self.device_combo.addItem("GPU NVIDIA (CUDA)", "cuda")
-        lay.addWidget(field_label("Prosesor", self.device_combo))
+        lay.addWidget(field_label("Prosesor transkrip", self.device_combo))
         lay.addWidget(self.device_combo)
 
         self.auto_check = QCheckBox("Atur jeda dan ambang otomatis")
@@ -511,6 +534,23 @@ class MainWindow(QMainWindow):
         row.addWidget(pick, 1)
         row.addWidget(open_btn)
         lay.addLayout(row)
+
+        # Memo AI
+        lay.addSpacing(16)
+        lay.addWidget(section("Memo AI"))
+        self.memo_model_combo = compact_combo()
+        for text, key in (("Otomatis", "auto"), ("Standar, 3B (lebih akurat, ~2 GB)", "standard"),
+                          ("Ringan, 1.5B (lebih cepat, ~1 GB)", "light")):
+            self.memo_model_combo.addItem(text, key)
+        self.memo_model_combo.setToolTip("Otomatis: Standar bila memakai GPU, Ringan bila CPU")
+        lay.addWidget(field_label("Model ringkasan", self.memo_model_combo))
+        lay.addWidget(self.memo_model_combo)
+        self.memo_device_combo = compact_combo()
+        for text, key in (("Otomatis", "auto"), ("GPU (Vulkan)", "gpu"), ("CPU", "cpu")):
+            self.memo_device_combo.addItem(text, key)
+        self.memo_device_combo.setToolTip("Otomatis: GPU bila ada, pindah ke CPU bila GPU gagal")
+        lay.addWidget(field_label("Prosesor ringkasan", self.memo_device_combo))
+        lay.addWidget(self.memo_device_combo)
 
         # Tampilan
         lay.addSpacing(16)
@@ -596,6 +636,8 @@ class MainWindow(QMainWindow):
         self.diarize_check.setChecked(s.value("diarize", "true") == "true")
         self.spk_spin.setValue(float(s.value("speaker_threshold", 0.6)))
         self.auto_check.setChecked(s.value("auto_tune", "true") == "true")
+        self._select(self.memo_model_combo, s.value("memo_model", "auto"))
+        self._select(self.memo_device_combo, s.value("memo_device", "auto"))
         self._sync_diarize()
         self._sync_auto()
 
@@ -618,6 +660,8 @@ class MainWindow(QMainWindow):
         s.setValue("auto_tune", "true" if self.auto_check.isChecked() else "false")
         s.setValue("source_name", self.source_combo.currentText())
         s.setValue("mic_name", self.mic_combo.currentText())
+        s.setValue("memo_model", self.memo_model_combo.currentData())
+        s.setValue("memo_device", self.memo_device_combo.currentData())
 
     @staticmethod
     def _select(combo, data):
@@ -676,6 +720,12 @@ class MainWindow(QMainWindow):
             self.start_btn.setEnabled(False)
             self.start_btn.setText("Menghentikan")
             return
+        if self.memo_running():
+            if QMessageBox.question(self, "Transkrip Rapat",
+                                    "Batalkan pembuatan memo dan mulai merekam?") \
+                    != QMessageBox.Yes:
+                return
+            self.stop_memo()
 
         src = self.source_combo.currentData()
         if src is None:
@@ -724,10 +774,12 @@ class MainWindow(QMainWindow):
         self.save_settings()
         for w in self.locked_widgets:
             w.setEnabled(False)
+        self.loaded_path = None
         self.start_btn.setText("Berhenti")
         self.start_btn.setObjectName("")
         self.start_btn.setStyle(self.start_btn.style())
         self.set_status("Menyiapkan")
+        self._sync_memo_btn(recording=True)
         self.engine.start()
 
     def _setup_levels(self, labels):
@@ -857,6 +909,8 @@ class MainWindow(QMainWindow):
         self.name_edits = {}
         self.transcript.names = {}
         self.names_hint.show()
+        self.loaded_path = None
+        self._sync_memo_btn()
 
     def set_status(self, text, error=False):
         if text == "Merekam" and self.started_at is None:
@@ -893,6 +947,7 @@ class MainWindow(QMainWindow):
         self.start_btn.setStyle(self.start_btn.style())
         if self.status.property("error") != "true":
             self.set_status("Selesai" + (f". File: {self.output_path}" if self.output_path else ""))
+        self._sync_memo_btn(recording=False)
 
     # ---------- aksi ----------
     def copy_all(self):
@@ -911,7 +966,159 @@ class MainWindow(QMainWindow):
             except OSError as e:
                 self.set_status(f"Gagal menyimpan: {e}", error=True)
 
+    # ---------- memo ----------
+    def memo_running(self):
+        return self.memo_thread is not None and self.memo_thread.is_alive()
+
+    def _sync_memo_btn(self, recording=None):
+        if recording is None:
+            recording = bool(self.engine and self.engine.running)
+        running = self.memo_running()
+        self.memo_btn.setText("Batal Memo" if running else "Buat Memo")
+        self.memo_btn.setEnabled(running or (not recording and bool(self.transcript.lines)))
+        self.open_btn.setEnabled(not recording and not running)
+        for w in (self.memo_model_combo, self.memo_device_combo):
+            w.setEnabled(not running)
+
+    def stop_memo(self):
+        if not self.memo_running():
+            return
+        self.set_status("Menghentikan pembuatan memo")
+        QApplication.processEvents()
+        self.memo_cancel.set()
+        self.memo_thread.join(timeout=10)
+
+    def _memo_out_path(self):
+        if self.output_path:
+            p = Path(self.output_path)
+            stem = p.stem[len("transkrip_"):] if p.stem.startswith("transkrip_") else p.stem
+            return p.with_name(f"memo_{stem}.docx")
+        return Path(self.folder_edit.text()) / f"memo_{datetime.now():%Y%m%d_%H%M%S}.docx"
+
+    def _memo_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Buat Memo")
+        lay = QVBoxLayout(dlg)
+        title = QLineEdit("Memo Rapat")
+        lay.addWidget(field_label("Judul memo", title))
+        lay.addWidget(title)
+        if not any(llm.model_path(k).exists() for k in llm.MODELS):
+            info = QLabel("Perlu mengunduh model ringkasan sekali, sekitar 1–2 GB, tergantung GPU. "
+                          "Setelah itu memo dibuat tanpa internet.")
+        else:
+            info = QLabel("Memo dibuat di laptop ini. Transkrip tidak dikirim ke mana pun.")
+        info.setProperty("role", "hint")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        buttons = QDialogButtonBox()
+        buttons.addButton("Buat", QDialogButtonBox.AcceptRole)
+        buttons.addButton("Batal", QDialogButtonBox.RejectRole)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        dlg.setMinimumWidth(380)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return title.text().strip() or "Memo Rapat"
+
+    def memo_clicked(self):
+        if self.memo_running():
+            self.memo_cancel.set()
+            self.memo_btn.setEnabled(False)
+            self.set_status("Menghentikan pembuatan memo")
+            return
+        title = self._memo_dialog()
+        if title is None:
+            return
+        lines = [Line(s, self.transcript.display(k), t) for s, k, t in self.transcript.lines]
+        lang = self.lang_combo.currentData()
+        lang = "id" if lang in (None, "auto") else lang
+        day = date_from_path(self.loaded_path) if self.loaded_path else date.today()
+        req = JobRequest(lines, make_meta(lines, title, day, lang), self._memo_out_path(),
+                         self.memo_model_combo.currentData(), self.memo_device_combo.currentData())
+        self.save_settings()
+        Engine.release_models()
+        self.memo_cancel = threading.Event()
+        self.memo_thread = threading.Thread(target=self._run_memo, args=(req, self.memo_cancel),
+                                            daemon=True)
+        self.memo_thread.start()
+        self._sync_memo_btn()
+
+    def _run_memo(self, req, cancel):
+        b = self.bridge
+        try:
+            b.memo_done.emit(str(run_job(req, b.memo_status.emit, b.memo_download.emit, cancel)))
+        except llm.Cancelled:
+            b.memo_failed.emit("Pembuatan memo dibatalkan", True)
+        except (MemoError, llm.DownloadError) as e:
+            b.memo_failed.emit(str(e), False)
+        except PermissionError:
+            b.memo_failed.emit("Tidak bisa menulis memo. Tutup file memo di Word lalu coba lagi.",
+                               False)
+        except Exception as e:
+            b.memo_failed.emit(f"Gagal membuat memo: {e}", False)
+
+    def on_memo_download(self, name, done, total):
+        mb = lambda n: f"{n / (1 << 20):,.0f}".replace(",", ".")
+        self.set_status(f"Mengunduh {name}: {mb(done)} / {mb(total)} MB" if total
+                        else f"Mengunduh {name}: {mb(done)} MB")
+
+    def _memo_finished(self):
+        if self.memo_thread:
+            self.memo_thread.join(timeout=5)
+        self.memo_thread = None
+        self._sync_memo_btn()
+
+    def on_memo_done(self, path):
+        self._memo_finished()
+        self.set_status(f"Memo tersimpan: {path}")
+        try:
+            os.startfile(path)
+        except OSError:
+            pass
+
+    def on_memo_failed(self, message, cancelled):
+        self._memo_finished()
+        self.set_status(message, error=not cancelled)
+
+    def open_transcript(self):
+        if self.output_path is None and self.transcript.lines:
+            if QMessageBox.question(self, "Transkrip Rapat",
+                                    "Transkrip di layar belum disimpan dan akan diganti. "
+                                    "Lanjutkan?") != QMessageBox.Yes:
+                return
+        path, _ = QFileDialog.getOpenFileName(self, "Buka transkrip", self.folder_edit.text(),
+                                              "Teks (*.txt)")
+        if not path:
+            return
+        try:
+            lines = parse_transcript(Path(path).read_text(encoding="utf-8", errors="replace"))
+        except OSError as e:
+            self.set_status(f"Tidak bisa membuka file: {e}", error=True)
+            return
+        if not lines:
+            self.set_status("File ini bukan transkrip (tidak ada baris [jam] Nama: teks).",
+                            error=True)
+            return
+        self.clear_all()
+        self.transcript.lines = [(l.stamp, l.speaker, l.text) for l in lines]
+        self.transcript.rebuild()
+        for key in dict.fromkeys(l.speaker for l in lines):
+            self._add_speaker(key)
+        self.output_path = path
+        self.file_lines = list(self.transcript.lines)
+        self.loaded_path = Path(path)
+        self._sync_memo_btn()
+        self.set_status(f"{len(lines)} baris dimuat dari {path}")
+
     def closeEvent(self, event):
+        if self.memo_running():
+            if QMessageBox.question(self, "Transkrip Rapat",
+                                    "Pembuatan memo sedang berjalan. Hentikan dan keluar?") \
+                    != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.stop_memo()
         self.save_settings()
         if self.engine and self.engine.running:
             self.engine.stop()

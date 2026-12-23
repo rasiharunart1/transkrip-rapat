@@ -209,17 +209,18 @@ class MemoError(Exception):
 
 MIN_CHARS = 200
 _STR = {"type": "string", "maxLength": 200}
-_SHORT = {"type": "string", "maxLength": 60}
+_SHORT = {"type": "string", "maxLength": 40}
+_STAMP = {"type": "string", "pattern": r"^(\d{2}:\d{2}:\d{2})?$"}
 CHUNK_SCHEMA = {
     "type": "object",
     "properties": {
         "poin": {"type": "array", "items": _STR, "maxItems": 6},
         "keputusan": {"type": "array", "maxItems": 8, "items": {
-            "type": "object", "properties": {"teks": _STR, "waktu": _SHORT},
+            "type": "object", "properties": {"teks": _STR, "waktu": _STAMP},
             "required": ["teks", "waktu"]}},
         "action_items": {"type": "array", "maxItems": 10, "items": {
             "type": "object",
-            "properties": {"tugas": _STR, "pic": _SHORT, "tenggat": _SHORT, "waktu": _SHORT},
+            "properties": {"tugas": _STR, "pic": _SHORT, "tenggat": _SHORT, "waktu": _STAMP},
             "required": ["tugas", "pic", "tenggat", "waktu"]}},
     },
     "required": ["poin", "keputusan", "action_items"],
@@ -284,9 +285,9 @@ def _check(cancel):
 
 def _ask(client, system, user, schema, max_tokens):
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    for attempt in range(2):
+    for attempt in range(2):   # jawaban terpotong di batas token: coba sekali dengan batas 2x
         try:
-            answer = client.chat_json(messages, schema, max_tokens)
+            answer = client.chat_json(messages, schema, max_tokens * (attempt + 1))
             if isinstance(answer, dict):
                 return answer
         except ValueError:

@@ -126,3 +126,17 @@ def test_schema_bounds_output():
     assert props["action_items"]["maxItems"] == 10
     assert props["poin"]["items"]["maxLength"] == 200
     assert memo.SUMMARY_SCHEMA["properties"]["ringkasan"]["maxItems"] == 6
+
+
+def test_retry_doubles_max_tokens():
+    """Jawaban terpotong di batas token: ulang dengan batas dua kali lipat, bukan permintaan yang sama."""
+    lines = _lines(3)
+    client = FakeClient([ValueError("terpotong"), _chunk_answer(1), SUMMARY])
+    make_memo(lines, _meta(lines), client, lambda s: None, threading.Event())
+    assert [c[2] for c in client.calls[:2]] == [1024, 2048]
+
+
+def test_schema_constrains_fields():
+    item = memo.CHUNK_SCHEMA["properties"]["action_items"]["items"]["properties"]
+    assert item["waktu"]["pattern"] == r"^(\d{2}:\d{2}:\d{2})?$"
+    assert item["tenggat"]["maxLength"] == 40 and item["pic"]["maxLength"] == 40

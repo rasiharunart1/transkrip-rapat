@@ -1,0 +1,12 @@
+"""Lokasi berkas aplikasi, baik dijalankan dari sumber maupun sebagai .exe (PyInstaller)."""
+import sys
+from pathlib import Path
+
+FROZEN = getattr(sys, "frozen", False)
+# .exe: folder tempat .exe berada (model dikirim di sampingnya); sumber: folder skrip ini
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+MODELS_DIR = APP_DIR / "models"
+# .exe bisa saja diletakkan di folder yang tidak bisa ditulis (mis. Program Files),
+# jadi transkrip disimpan di Documents pengguna.
+DEFAULT_TRANSCRIPT_DIR = (Path.home() / "Documents" / "Transkrip Rapat") if FROZEN \
+    else APP_DIR / "transkrip"

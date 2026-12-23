@@ -1,0 +1,8 @@
+PyAudioWPatch
+faster-whisper
+numpy
+scipy
+PySide6
+sherpa-onnx
+onnxruntime
+python-docx

@@ -1,0 +1,10 @@
+venv/
+models/
+dist/
+build/
+transkrip/
+__pycache__/
+*.part
+selftest.log
+.superpowers/
+.pytest_cache/

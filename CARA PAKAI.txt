@@ -1,0 +1,31 @@
+TRANSKRIP RAPAT
+Mengubah suara rapat (Zoom, Google Meet, YouTube, dll.) menjadi teks secara langsung.
+Semua proses berjalan di laptop ini. Tidak perlu internet, audio tidak dikirim ke mana pun.
+
+KEBUTUHAN
+- Windows 10 atau 11 (64-bit)
+- RAM minimal 8 GB
+- Ruang disk sekitar 1,5 GB
+
+MEMASANG
+1. Ekstrak seluruh isi file ZIP ke folder mana saja, misalnya Documents atau Desktop.
+   Jangan jalankan langsung dari dalam ZIP.
+2. Buka folder "Transkrip Rapat", lalu klik dua kali "Transkrip Rapat.exe".
+3. Jika muncul peringatan "Windows protected your PC", klik "More info" lalu "Run anyway".
+   Peringatan ini muncul karena aplikasinya belum ditandatangani secara digital.
+   Agar mudah dibuka, buat shortcut: klik kanan "Transkrip Rapat.exe" > Send to > Desktop.
+
+MEMAKAI
+1. Sumber audio: pilih "Audio Windows: ..." untuk merekam suara rapat dari speaker/headset.
+2. Mikrofon: kosongkan jika Anda hanya mendengarkan. Isi jika suara Anda juga perlu ditulis.
+3. Bahasa: Indonesia.  Model: small (paling akurat).
+   Jika transkrip terus tertinggal (muncul tulisan "Tertinggal ..."), pilih model base.
+4. Klik Mulai. Klik Berhenti jika rapat selesai.
+5. Transkrip tersimpan otomatis di Documents\Transkrip Rapat.
+   Nama "Pembicara 1, 2, ..." bisa diganti di panel kanan.
+
+JIKA ADA MASALAH
+Buka Command Prompt di folder aplikasi, lalu jalankan:
+    "Transkrip Rapat.exe" --selftest
+Setelah selesai (sekitar 30 detik), file selftest.log muncul di folder yang sama.
+Kirim file itu ke pembuat aplikasi.

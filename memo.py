@@ -179,3 +179,134 @@ def merge_results(results):
                 seen_a.add(k)
                 actions.append(a)
     return points, decisions, actions
+
+
+# ---------- pipeline LLM ----------
+class MemoError(Exception):
+    """Kegagalan dengan pesan yang siap ditampilkan ke pengguna."""
+
+
+MIN_CHARS = 200
+_STR = {"type": "string"}
+CHUNK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "poin": {"type": "array", "items": _STR},
+        "keputusan": {"type": "array", "items": {
+            "type": "object", "properties": {"teks": _STR, "waktu": _STR},
+            "required": ["teks", "waktu"]}},
+        "action_items": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"tugas": _STR, "pic": _STR, "tenggat": _STR, "waktu": _STR},
+            "required": ["tugas", "pic", "tenggat", "waktu"]}},
+    },
+    "required": ["poin", "keputusan", "action_items"],
+}
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {"ringkasan": {"type": "array", "items": _STR}},
+    "required": ["ringkasan"],
+}
+
+_EXTRACT = {
+    "id": """Anda adalah notulis rapat. Anda menerima satu bagian transkrip rapat.
+Setiap baris berformat [jam] nama pembicara: ucapan.
+Peserta rapat: {people}.
+
+Aturan:
+- Hanya catat yang tersurat di transkrip. Jangan menambah keputusan, tugas, nama, atau tanggal yang tidak diucapkan.
+- Transkrip ini hasil pengenalan suara dan bisa salah dengar. Perbaiki salah ketik yang jelas, tetapi jangan menebak isi yang tidak jelas.
+- "poin": 2 sampai 6 butir singkat tentang hal yang dibahas di bagian ini.
+- "keputusan": hal yang disepakati atau diputuskan. Jangan memasukkan usulan yang belum disepakati.
+- "action_items": tugas yang harus dikerjakan setelah rapat. "pic" = nama orang yang disebut bertanggung jawab; jika tidak disebut, isi "". "tenggat" = batas waktu yang disebut; jika tidak ada, isi "".
+- "waktu" = jam dari baris tempat hal itu muncul, persis seperti di transkrip (HH:MM:SS).
+- Jika tidak ada keputusan atau tugas, kembalikan daftar kosong.
+- Tulis dalam bahasa Indonesia.""",
+    "en": """You are a meeting note-taker. You receive one part of a meeting transcript.
+Each line has the form [time] speaker name: utterance.
+Participants: {people}.
+
+Rules:
+- Record only what is explicitly in the transcript. Do not add decisions, tasks, names or dates that were not said.
+- The transcript comes from speech recognition and may contain mishearings. Fix obvious typos, but do not guess unclear content.
+- "poin": 2 to 6 short points about what was discussed in this part.
+- "keputusan": things agreed or decided. Do not include proposals that were not agreed.
+- "action_items": tasks to be done after the meeting. "pic" = the person named as responsible; if none is named, use "". "tenggat" = the deadline mentioned; if none, use "".
+- "waktu" = the time of the line where it appears, exactly as in the transcript (HH:MM:SS).
+- If there are no decisions or tasks, return empty lists.
+- Write in the language of the transcript.""",
+}
+_SUMMARY = {
+    "id": """Anda menyusun ringkasan memo rapat dari catatan poin pembahasan.
+Tulis 3 sampai 6 butir ringkasan yang jelas dan padat, urut sesuai jalannya rapat.
+Jangan menambah informasi yang tidak ada di catatan. Tulis dalam bahasa Indonesia.""",
+    "en": """You write the summary of a meeting memo from notes of discussion points.
+Write 3 to 6 clear, concise summary points, in the order the meeting went.
+Do not add information that is not in the notes. Write in the language of the notes.""",
+}
+_BAD_JSON = "Model ringkasan memberi jawaban yang tidak bisa dibaca. Coba lagi atau pilih model Standar."
+
+
+def _lang(lang):
+    return "id" if lang == "id" else "en"
+
+
+def _check(cancel):
+    from llm import Cancelled
+    if cancel.is_set():
+        raise Cancelled()
+
+
+def _ask(client, system, user, schema, max_tokens):
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    for attempt in range(2):
+        try:
+            answer = client.chat_json(messages, schema, max_tokens)
+            if isinstance(answer, dict):
+                return answer
+        except ValueError:
+            pass
+    raise MemoError(_BAD_JSON)
+
+
+def _summarize(points, lang, client, cancel):
+    """Ringkas poin; bila terlalu panjang untuk satu permintaan, ringkas per kelompok lalu ulangi."""
+    while True:
+        groups, cur = [], []
+        for p in points:
+            if cur and len("\n".join(cur + [p])) > CHUNK_CHARS:
+                groups.append(cur)
+                cur = []
+            cur.append(p)
+        if cur:
+            groups.append(cur)
+        out = []
+        for g in groups:
+            _check(cancel)
+            raw = _ask(client, _SUMMARY[lang], "\n".join(f"- {p}" for p in g),
+                       SUMMARY_SCHEMA, 768)
+            items = raw.get("ringkasan") if isinstance(raw.get("ringkasan"), list) else []
+            out += [s.strip() for s in items if isinstance(s, str) and s.strip()]
+        if len(groups) <= 1 or len(out) >= len(points):
+            return out
+        points = out
+
+
+def make_memo(lines, meta, client, on_progress, cancel):
+    if len(format_lines(lines)) < MIN_CHARS:
+        raise MemoError("Transkrip terlalu pendek untuk dibuat memo.")
+    lang = _lang(meta.lang)
+    system = _EXTRACT[lang].format(people=", ".join(meta.participants))
+    chunks = chunk_lines(lines, CHUNK_CHARS)
+    results = []
+    for i, chunk in enumerate(chunks, 1):
+        _check(cancel)
+        on_progress(f"Membaca bagian {i} dari {len(chunks)}")
+        _check(cancel)
+        raw = _ask(client, system, format_lines(chunk), CHUNK_SCHEMA, 1024)
+        results.append(clean_chunk(raw, chunk, meta.participants))
+    points, decisions, actions = merge_results(results)
+    _check(cancel)
+    on_progress("Menyusun memo")
+    summary = _summarize(points, lang, client, cancel) if points else []
+    return Memo(meta, summary or points, decisions, actions)

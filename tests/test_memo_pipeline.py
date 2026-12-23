@@ -35,7 +35,7 @@ def _meta(lines):
 def _chunk_answer(i):
     return {"poin": [f"poin {i}"],
             "keputusan": [{"teks": "Anggaran disetujui", "waktu": "09:00:00"}],
-            "action_items": [{"tugas": f"Tugas {i}", "pic": "Ani", "tenggat": "", "waktu": ""}]}
+            "action_items": [{"tugas": f"Laporan kegiatan {i}", "pic": "Ani", "tenggat": "", "waktu": ""}]}
 
 
 SUMMARY = {"ringkasan": ["Rapat membahas anggaran.", "Laporan dikirim."]}
@@ -60,7 +60,8 @@ def test_happy_path(monkeypatch):
                         "Membaca bagian 3 dari 3", "Menyusun memo"]
     assert m.summary == SUMMARY["ringkasan"]
     assert [d.text for d in m.decisions] == ["Anggaran disetujui"]
-    assert [a.task for a in m.actions] == ["Tugas 1", "Tugas 2", "Tugas 3"]
+    assert [a.task for a in m.actions] == ["Laporan kegiatan 1", "Laporan kegiatan 2",
+                                           "Laporan kegiatan 3"]
     assert m.meta.participants == ["Budi", "Ani", "Citra"]
     summary_prompt = client.calls[3][0][-1]["content"]
     assert "poin 1" in summary_prompt and "poin 3" in summary_prompt
@@ -71,7 +72,7 @@ def test_bad_json_retry_then_ok():
     client = FakeClient([ValueError("rusak"), _chunk_answer(1), SUMMARY])
     m = make_memo(lines, _meta(lines), client, lambda s: None, threading.Event())
     assert len(client.calls) == 3
-    assert m.actions[0].task == "Tugas 1"
+    assert m.actions[0].task == "Laporan kegiatan 1"
 
 
 def test_bad_json_twice_fails():

@@ -137,6 +137,18 @@ def _due_ok(due, chunk):
     return bool(words) and set(words) <= _words(" ".join(l.text for l in chunk))
 
 
+def _grounded(text, chunk, stamp):
+    """Item harus bisa ditunjuk di transkrip: stempel barisnya valid, atau sebagian besar katanya
+    (yang panjangnya >= 4 huruf) memang diucapkan. Menyaring isi yang disalin dari contoh/dikarang."""
+    if stamp != "-":
+        return True
+    words = [w for w in re.findall(r"\w+", text.casefold()) if len(w) >= 4]
+    if not words:
+        return False
+    spoken = _words(" ".join(l.text for l in chunk))
+    return sum(w in spoken for w in words) / len(words) >= 0.5
+
+
 def clean_chunk(raw, chunk, participants):
     """Saring jawaban LLM: buang item kosong, PIC dan stempel yang tidak ada di transkrip."""
     raw = raw if isinstance(raw, dict) else {}
@@ -154,6 +166,7 @@ def clean_chunk(raw, chunk, participants):
     points = [p.strip() for p in poin if isinstance(p, str) and p.strip()]
     decisions = [Decision(_str(d.get("teks")), stamp(d.get("waktu")))
                  for d in items("keputusan") if _str(d.get("teks"))]
+    decisions = [d for d in decisions if _grounded(d.text, chunk, d.stamp)]
     actions = []
     for a in items("action_items"):
         task = _str(a.get("tugas"))
@@ -163,6 +176,7 @@ def clean_chunk(raw, chunk, participants):
         actions.append(ActionItem(task, pic if pic and _pic_ok(pic, chunk, participants) else NO_PIC,
                                   due if (due := _str(a.get("tenggat"))) and _due_ok(due, chunk)
                                   else "-", stamp(a.get("waktu"))))
+    actions = [a for a in actions if _grounded(a.task, chunk, a.stamp)]
     return ChunkResult(points, decisions, actions)
 
 
@@ -231,11 +245,7 @@ Aturan:
   - "tenggat": salin kata batas waktu persis seperti diucapkan (misalnya "hari Jumat", "minggu depan"). Jika tidak disebut, isi "". Jangan menambah tahun atau tanggal.
 - "waktu" = jam dari baris tempat hal itu muncul, persis seperti di transkrip (HH:MM:SS).
 - Jika tidak ada keputusan atau tugas, kembalikan daftar kosong.
-- Tulis dalam bahasa Indonesia.
-
-Contoh: baris "[10:15:00] Bu Ani: Kita putuskan seminar tanggal tiga. Pak Budi tolong pesan ruangan minggu ini."
-menghasilkan keputusan {{"teks": "Seminar dilaksanakan tanggal tiga", "waktu": "10:15:00"}} dan action item
-{{"tugas": "Memesan ruangan seminar", "pic": "Pak Budi", "tenggat": "minggu ini", "waktu": "10:15:00"}}.""",
+- Tulis dalam bahasa Indonesia.""",
     "en": """You are a meeting note-taker. You receive one part of a meeting transcript.
 Each line has the form [time] speaker name: utterance.
 Participants: {people}.

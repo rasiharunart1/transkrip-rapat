@@ -137,3 +137,32 @@ def run_job(req, on_status, on_download, cancel, deps=None):
             raise MemoError(str(e2)) from e2
     deps.build_docx(memo, req.out_path)
     return req.out_path
+
+
+SELFTEST_TRANSCRIPT = """[09:00:00] Bu Rina: Selamat pagi, kita mulai rapat persiapan pelatihan pegawai baru.
+[09:00:10] Pak Dodi: Anggaran yang tersedia empat puluh lima juta rupiah untuk delapan puluh peserta.
+[09:00:25] Bu Rina: Kita putuskan pelatihan tanggal sepuluh Februari di aula lantai lima.
+[09:00:40] Bu Rina: Pak Dodi tolong kirim draf RAB paling lambat hari Jumat ini.
+[09:00:50] Pak Dodi: Siap bu, Jumat saya kirim.
+"""
+
+
+def selftest(log):
+    """Untuk --selftest: pastikan python-docx terkemas, lalu memo nyata bila model sudah ada."""
+    import tempfile
+    import time
+    from datetime import date
+    from memo import Memo, make_meta, parse_transcript
+
+    lines = parse_transcript(SELFTEST_TRANSCRIPT)
+    meta = make_meta(lines, "Selftest", date.today(), "id")
+    with tempfile.TemporaryDirectory() as tmp:
+        build_docx(Memo(meta, ["uji"], [], []), Path(tmp) / "uji.docx")
+        log("Word (.docx): OK")
+        if not llm.is_installed("light"):
+            log("Memo: model ringkasan belum diunduh")
+            return
+        t = time.time()
+        req = JobRequest(lines, meta, Path(tmp) / "memo.docx", "light", "cpu")
+        run_job(req, lambda s: None, lambda *a: None, threading.Event())
+        log(f"Memo: OK ({time.time() - t:.0f} dtk, CPU, model Ringan)")

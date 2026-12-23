@@ -2,7 +2,8 @@
 from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hidden = [], [], []
-for pkg in ("ctranslate2", "faster_whisper", "sherpa_onnx", "onnxruntime", "pyaudiowpatch"):
+# docx: python-docx membawa templat XML (default.docx) yang tidak terdeteksi otomatis
+for pkg in ("ctranslate2", "faster_whisper", "sherpa_onnx", "onnxruntime", "pyaudiowpatch", "docx"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hidden += h
 

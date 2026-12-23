@@ -115,3 +115,13 @@ def test_empty_summary_falls_back_to_points():
     client = FakeClient([_chunk_answer(1), {"ringkasan": []}])
     m = make_memo(lines, _meta(lines), client, lambda s: None, threading.Event())
     assert m.summary == ["poin 1"]
+
+
+def test_schema_bounds_output():
+    """Model kecil bisa mengulang tanpa henti; skema membatasi panjang agar JSON tidak terpotong."""
+    props = memo.CHUNK_SCHEMA["properties"]
+    assert props["poin"]["maxItems"] == 6
+    assert props["keputusan"]["maxItems"] == 8
+    assert props["action_items"]["maxItems"] == 10
+    assert props["poin"]["items"]["maxLength"] == 200
+    assert memo.SUMMARY_SCHEMA["properties"]["ringkasan"]["maxItems"] == 6

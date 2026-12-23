@@ -1153,6 +1153,8 @@ def selftest(model="small"):
         segs, info = m.transcribe(audio, language="id", beam_size=1)
         list(segs)
         log.append(f"Whisper {model}: OK ({info.duration:.1f} dtk audio)")
+        import memo_job
+        memo_job.selftest(log.append)
         log.append(f"SELESAI tanpa error dalam {time.time() - t:.1f} dtk")
     except Exception:
         log.append("GAGAL:\n" + traceback.format_exc())

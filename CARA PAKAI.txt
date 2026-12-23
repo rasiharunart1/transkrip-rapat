@@ -5,7 +5,7 @@ Semua proses berjalan di laptop ini. Tidak perlu internet, audio tidak dikirim k
 KEBUTUHAN
 - Windows 10 atau 11 (64-bit)
 - RAM minimal 8 GB
-- Ruang disk sekitar 1,5 GB
+- Ruang disk sekitar 1,5 GB, ditambah 1 sampai 2 GB bila memakai fitur memo
 
 MEMASANG
 1. Ekstrak seluruh isi file ZIP ke folder mana saja, misalnya Documents atau Desktop.
@@ -23,6 +23,24 @@ MEMAKAI
 4. Klik Mulai. Klik Berhenti jika rapat selesai.
 5. Transkrip tersimpan otomatis di Documents\Transkrip Rapat.
    Nama "Pembicara 1, 2, ..." bisa diganti di panel kanan.
+
+MEMBUAT MEMO RAPAT (Word)
+1. Setelah klik Berhenti, klik "Buat Memo". Untuk rapat lama, klik "Buka transkrip..."
+   lalu pilih file .txt-nya, kemudian klik "Buat Memo".
+   Ganti dulu nama "Pembicara 1, 2, ..." di panel kanan agar nama itu dipakai di memo.
+2. Pertama kali, aplikasi mengunduh model ringkasan sekali saja (sekitar 1 sampai 2 GB,
+   perlu internet). Setelah itu memo dibuat tanpa internet, dan transkrip tidak dikirim ke mana pun.
+3. Memo berisi ringkasan, keputusan, dan action item beserta PIC dan tenggatnya.
+   File memo_....docx tersimpan di folder yang sama dengan transkrip dan langsung terbuka di Word.
+4. Lama pembuatan: beberapa menit di laptop dengan GPU yang didukung. Di laptop tanpa GPU yang
+   didukung, rapat 1 jam bisa butuh 15 sampai 30 menit. Tutup aplikasi lain agar lebih cepat.
+   Klik "Batal Memo" untuk menghentikan.
+5. Panel kanan, bagian "Memo AI":
+   - Model ringkasan: Otomatis (disarankan), Standar (lebih akurat), atau Ringan (lebih cepat).
+   - Prosesor ringkasan: Otomatis memakai GPU bila bisa dan pindah ke CPU bila GPU gagal.
+     GPU AMD lama kadang baru bisa dipakai setelah driver grafis diperbarui.
+6. Memo dibuat oleh AI dan bisa keliru atau melewatkan hal penting.
+   Periksa dan perbaiki di Word sebelum dibagikan.
 
 JIKA ADA MASALAH
 Buka Command Prompt di folder aplikasi, lalu jalankan:

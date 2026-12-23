@@ -194,24 +194,25 @@ class MemoError(Exception):
 
 
 MIN_CHARS = 200
-_STR = {"type": "string"}
+_STR = {"type": "string", "maxLength": 200}
+_SHORT = {"type": "string", "maxLength": 60}
 CHUNK_SCHEMA = {
     "type": "object",
     "properties": {
-        "poin": {"type": "array", "items": _STR},
-        "keputusan": {"type": "array", "items": {
-            "type": "object", "properties": {"teks": _STR, "waktu": _STR},
+        "poin": {"type": "array", "items": _STR, "maxItems": 6},
+        "keputusan": {"type": "array", "maxItems": 8, "items": {
+            "type": "object", "properties": {"teks": _STR, "waktu": _SHORT},
             "required": ["teks", "waktu"]}},
-        "action_items": {"type": "array", "items": {
+        "action_items": {"type": "array", "maxItems": 10, "items": {
             "type": "object",
-            "properties": {"tugas": _STR, "pic": _STR, "tenggat": _STR, "waktu": _STR},
+            "properties": {"tugas": _STR, "pic": _SHORT, "tenggat": _SHORT, "waktu": _SHORT},
             "required": ["tugas", "pic", "tenggat", "waktu"]}},
     },
     "required": ["poin", "keputusan", "action_items"],
 }
 SUMMARY_SCHEMA = {
     "type": "object",
-    "properties": {"ringkasan": {"type": "array", "items": _STR}},
+    "properties": {"ringkasan": {"type": "array", "items": _STR, "maxItems": 6}},
     "required": ["ringkasan"],
 }
 
@@ -252,7 +253,8 @@ Rules:
 _SUMMARY = {
     "id": """Anda menyusun ringkasan memo rapat dari catatan poin pembahasan.
 Tulis 3 sampai 6 butir ringkasan yang jelas dan padat, urut sesuai jalannya rapat.
-Jangan menambah informasi yang tidak ada di catatan. Tulis dalam bahasa Indonesia.""",
+Setiap butir berupa kalimat biasa, tanpa label seperti "Agenda:", "Kesepakatan:", atau "PIC:".
+Jangan menambah informasi, tahun, tanggal, atau angka yang tidak ada di catatan. Tulis dalam bahasa Indonesia.""",
     "en": """You write the summary of a meeting memo from notes of discussion points.
 Write 3 to 6 clear, concise summary points, in the order the meeting went.
 Do not add information that is not in the notes. Write in the language of the notes.""",

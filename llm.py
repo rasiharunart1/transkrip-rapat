@@ -1,7 +1,17 @@
 """LLM lokal untuk memo rapat: katalog & unduhan model, proses llama-server, klien HTTP."""
+import ctypes
 import hashlib
+import json
+import os
+import re
 import shutil
+import socket
+import subprocess
+import sys
+import tempfile
 import threading
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -144,3 +154,167 @@ def ensure_model(key, on_progress, cancel):
 def ensure_llm(key, on_progress, cancel):
     ensure_server(on_progress, cancel)
     ensure_model(key, on_progress, cancel)
+
+
+# ---------- GPU, RAM, dan proses llama-server ----------
+@dataclass
+class GpuDevice:
+    name: str          # mis. "Vulkan0", dipakai untuk --device
+    label: str
+    total_mb: int
+    free_mb: object    # int atau None
+
+
+_DEVICE = re.compile(r"^\s*(\S+):\s+(.+?)\s+\((\d+) MiB(?:,\s*(\d+) MiB free)?\)")
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+GPU_PREF_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
+
+
+def parse_devices(text):
+    out = []
+    for line in text.splitlines():
+        m = _DEVICE.match(line)
+        if m:
+            out.append(GpuDevice(m.group(1), m.group(2), int(m.group(3)),
+                                 int(m.group(4)) if m.group(4) else None))
+    return out
+
+
+def gpu_preference_value():
+    return "GpuPreference=2;"
+
+
+def prefer_high_performance_gpu(exe):
+    """Laptop dengan dua GPU (mis. Vega 8 + RX 560X) hanya menampilkan GPU hemat daya ke Vulkan
+    kecuali aplikasi diberi preferensi "High performance" di pengaturan grafis Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, GPU_PREF_KEY) as k:
+            winreg.SetValueEx(k, str(Path(exe).resolve()), 0, winreg.REG_SZ,
+                              gpu_preference_value())
+    except OSError:
+        pass
+
+
+def list_gpus(exe):
+    prefer_high_performance_gpu(exe)
+    try:
+        r = subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True,
+                           timeout=20, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_devices(r.stdout + "\n" + r.stderr)
+
+
+def best_gpu(devices):
+    return max(devices, key=lambda d: d.total_mb) if devices else None
+
+
+class _MemStatus(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+def free_ram_mb():
+    st = _MemStatus()
+    st.dwLength = ctypes.sizeof(st)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+    return int(st.ullAvailPhys // (1 << 20))
+
+
+def physical_cores():
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def server_command(exe, model, port, ngl, device, threads, ctx=8192):
+    cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", str(port),
+           "--ctx-size", str(ctx), "--n-gpu-layers", str(ngl), "--threads", str(threads)]
+    if ngl == 0:
+        cmd += ["--device", "none"]
+    elif device:
+        cmd += ["--device", device]
+    return cmd
+
+
+class ServerError(Exception):
+    pass
+
+
+class LlamaServer:
+    def __init__(self, argv, port, ready_timeout=180):
+        self.argv, self.port, self.ready_timeout = argv, port, ready_timeout
+        self.proc = None
+        self._log = None
+
+    def _url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def _stderr_tail(self):
+        try:
+            self._log.flush()
+            self._log.seek(0)
+            lines = self._log.read().decode("utf-8", "replace").strip().splitlines()
+            return " ".join(lines[-3:])
+        except Exception:
+            return ""
+
+    def start(self, cancel):
+        self._log = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(self.argv, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=self._log,
+                                     creationflags=_NO_WINDOW)
+        deadline = time.monotonic() + self.ready_timeout
+        while True:
+            if cancel.is_set():
+                self.stop()
+                raise Cancelled()
+            if self.proc.poll() is not None:
+                tail = self._stderr_tail()
+                self.stop()
+                raise ServerError(f"Model ringkasan gagal dimuat. {tail}".strip())
+            try:
+                with urllib.request.urlopen(self._url("/health"), timeout=2) as r:
+                    if r.status == 200:
+                        return
+            except (urllib.error.URLError, OSError):
+                pass
+            if time.monotonic() > deadline:
+                self.stop()
+                raise ServerError("Model ringkasan tidak siap dalam batas waktu.")
+            time.sleep(0.5)
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(5)
+
+    def chat_json(self, messages, schema, max_tokens):
+        body = json.dumps({
+            "messages": messages, "temperature": 0.2, "max_tokens": max_tokens,
+            "response_format": {"type": "json_schema", "json_schema": {"schema": schema}},
+        }).encode()
+        req = urllib.request.Request(self._url("/v1/chat/completions"), data=body,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=900) as r:
+                data = json.loads(r.read())
+        except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+            tail = self._stderr_tail() if self._log else ""
+            raise ServerError(f"Model ringkasan berhenti di tengah jalan. {tail}".strip()) from e
+        content = data["choices"][0]["message"]["content"]
+        return json.loads(content)   # JSON rusak -> ValueError (JSONDecodeError)

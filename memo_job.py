@@ -1,0 +1,119 @@
+"""Satu pekerjaan "Buat Memo": unduh, pilih GPU/CPU dan model, jalankan llama-server, tulis .docx."""
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
+import llm
+from llm import MODELS, ServerError
+from memo import MemoError, make_memo
+from memo_docx import build_docx
+
+MIN_RAM_GPU = 300     # MB RAM bebas minimum saat bobot ada di VRAM
+MIN_RAM_CPU = 1000    # di bawah ini model Ringan pun tidak dijalankan di CPU
+CPU_MARGIN = 512      # RAM bebas di atas kebutuhan model agar laptop tetap lancar
+
+_NO_RAM = "RAM tidak cukup. Tutup aplikasi lain lalu coba lagi."
+
+
+@dataclass
+class RunPlan:
+    model_key: str
+    ngl: int
+    device: object      # nama perangkat Vulkan atau None
+    note: str
+
+
+def _cpu_plan(model_pref, free_ram, note=""):
+    key = "light" if model_pref == "auto" else model_pref
+    if key == "standard" and free_ram < MODELS["standard"].ram_mb + CPU_MARGIN:
+        key = "light"
+        if free_ram >= MODELS["light"].ram_mb + CPU_MARGIN:
+            note = note or "RAM tidak cukup untuk model Standar, memakai model Ringan."
+    if free_ram < MODELS[key].ram_mb + CPU_MARGIN:
+        if free_ram < MIN_RAM_CPU:
+            raise MemoError(_NO_RAM)
+        note = note or (f"RAM bebas tinggal {free_ram} MB. Laptop bisa melambat; "
+                        "tutup aplikasi lain bila perlu.")
+    return RunPlan(key, 0, None, note)
+
+
+def choose_plan(model_pref, device_pref, gpu, free_ram):
+    if device_pref == "gpu" and gpu is None:
+        raise MemoError("GPU Vulkan tidak ditemukan. Pilih CPU atau Otomatis.")
+    if device_pref == "cpu" or gpu is None:
+        return _cpu_plan(model_pref, free_ram)
+
+    key = "standard" if model_pref == "auto" else model_pref
+    note = ""
+    vram = gpu.free_mb
+    if vram is not None and vram < MODELS[key].ram_mb:
+        if key == "standard" and vram >= MODELS["light"].ram_mb:
+            key, note = "light", "Memori GPU terbatas, memakai model Ringan."
+        elif device_pref == "auto":
+            return _cpu_plan(model_pref, free_ram, "Memori GPU tidak cukup, memakai CPU.")
+        elif model_pref == "auto":
+            key = "light"
+    if free_ram < MIN_RAM_GPU:
+        raise MemoError(_NO_RAM)
+    return RunPlan(key, -1, gpu.name, note)
+
+
+@dataclass
+class JobRequest:
+    lines: list
+    meta: object
+    out_path: Path
+    model_pref: str
+    device_pref: str
+
+
+def _make_server(model_key, ngl, device):
+    port = llm.free_port()
+    argv = llm.server_command(llm.server_exe(), llm.model_path(model_key), port, ngl, device,
+                              llm.physical_cores())
+    return llm.LlamaServer(argv, port)
+
+
+def default_deps():
+    return SimpleNamespace(
+        ensure_server=llm.ensure_server,
+        ensure_model=llm.ensure_model,
+        list_gpus=lambda: llm.list_gpus(llm.server_exe()),
+        free_ram_mb=llm.free_ram_mb,
+        make_server=_make_server,
+        make_memo=make_memo,
+        build_docx=build_docx,
+    )
+
+
+def run_job(req, on_status, on_download, cancel, deps=None):
+    deps = deps or default_deps()
+    on_status("Menyiapkan model ringkasan")
+    deps.ensure_server(on_download, cancel)
+    gpu = llm.best_gpu(deps.list_gpus())
+    plan = choose_plan(req.model_pref, req.device_pref, gpu, deps.free_ram_mb())
+
+    def attempt(plan):
+        deps.ensure_model(plan.model_key, on_download, cancel)
+        if plan.note:
+            on_status(plan.note)
+        on_status("Memuat model ringkasan")
+        server = deps.make_server(plan.model_key, plan.ngl, plan.device)
+        try:
+            server.start(cancel)
+            return deps.make_memo(req.lines, req.meta, server, on_status, cancel)
+        finally:
+            server.stop()
+
+    try:
+        memo = attempt(plan)
+    except ServerError as e:
+        if plan.ngl == 0 or req.device_pref != "auto":
+            raise MemoError(str(e)) from e
+        on_status("GPU gagal, dicoba ulang di CPU")
+        try:
+            memo = attempt(choose_plan(req.model_pref, "cpu", None, deps.free_ram_mb()))
+        except ServerError as e2:
+            raise MemoError(str(e2)) from e2
+    deps.build_docx(memo, req.out_path)
+    return req.out_path

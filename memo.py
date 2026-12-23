@@ -131,6 +131,12 @@ def _pic_ok(pic, chunk, participants):
     return any(w in known for w in names)
 
 
+def _due_ok(due, chunk):
+    """Tenggat harus diucapkan: semua katanya (termasuk angka) ada di bagian transkrip ini."""
+    words = re.findall(r"\w+", due.casefold())
+    return bool(words) and set(words) <= _words(" ".join(l.text for l in chunk))
+
+
 def clean_chunk(raw, chunk, participants):
     """Saring jawaban LLM: buang item kosong, PIC dan stempel yang tidak ada di transkrip."""
     raw = raw if isinstance(raw, dict) else {}
@@ -155,7 +161,8 @@ def clean_chunk(raw, chunk, participants):
             continue
         pic = _str(a.get("pic"))
         actions.append(ActionItem(task, pic if pic and _pic_ok(pic, chunk, participants) else NO_PIC,
-                                  _str(a.get("tenggat")) or "-", stamp(a.get("waktu"))))
+                                  due if (due := _str(a.get("tenggat"))) and _due_ok(due, chunk)
+                                  else "-", stamp(a.get("waktu"))))
     return ChunkResult(points, decisions, actions)
 
 
@@ -217,11 +224,17 @@ Aturan:
 - Hanya catat yang tersurat di transkrip. Jangan menambah keputusan, tugas, nama, atau tanggal yang tidak diucapkan.
 - Transkrip ini hasil pengenalan suara dan bisa salah dengar. Perbaiki salah ketik yang jelas, tetapi jangan menebak isi yang tidak jelas.
 - "poin": 2 sampai 6 butir singkat tentang hal yang dibahas di bagian ini.
-- "keputusan": hal yang disepakati atau diputuskan. Jangan memasukkan usulan yang belum disepakati.
-- "action_items": tugas yang harus dikerjakan setelah rapat. "pic" = nama orang yang disebut bertanggung jawab; jika tidak disebut, isi "". "tenggat" = batas waktu yang disebut; jika tidak ada, isi "".
+- "keputusan": hanya hal yang disetujui atau ditetapkan, biasanya ditandai kata seperti "kita putuskan", "setuju", "disepakati", "tetap". Agenda, daftar topik, pertanyaan, dan usulan yang belum disetujui BUKAN keputusan.
+- "action_items": setiap permintaan agar seseorang mengerjakan sesuatu setelah rapat, misalnya "tolong ...", "saya yang ...", "nanti saya hubungi ...". Catat SEMUA, satu tugas per butir.
+  - "pic": nama orang yang akan mengerjakan, sesuai transkrip. Jika tidak jelas siapa, isi "".
+  - "tenggat": salin kata batas waktu persis seperti diucapkan (misalnya "hari Jumat", "minggu depan"). Jika tidak disebut, isi "". Jangan menambah tahun atau tanggal.
 - "waktu" = jam dari baris tempat hal itu muncul, persis seperti di transkrip (HH:MM:SS).
 - Jika tidak ada keputusan atau tugas, kembalikan daftar kosong.
-- Tulis dalam bahasa Indonesia.""",
+- Tulis dalam bahasa Indonesia.
+
+Contoh: baris "[10:15:00] Bu Ani: Kita putuskan seminar tanggal tiga. Pak Budi tolong pesan ruangan minggu ini."
+menghasilkan keputusan {{"teks": "Seminar dilaksanakan tanggal tiga", "waktu": "10:15:00"}} dan action item
+{{"tugas": "Memesan ruangan seminar", "pic": "Pak Budi", "tenggat": "minggu ini", "waktu": "10:15:00"}}.""",
     "en": """You are a meeting note-taker. You receive one part of a meeting transcript.
 Each line has the form [time] speaker name: utterance.
 Participants: {people}.

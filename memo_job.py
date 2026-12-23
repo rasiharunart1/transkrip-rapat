@@ -9,9 +9,8 @@ from llm import MODELS, Cancelled, ServerError
 from memo import MemoError, make_memo
 from memo_docx import build_docx
 
-MIN_RAM_GPU = 300     # MB RAM bebas minimum saat bobot ada di VRAM
-MIN_RAM_CPU = 1000    # di bawah ini model Ringan pun tidak dijalankan di CPU
-CPU_MARGIN = 512      # RAM bebas di atas kebutuhan model agar laptop tetap lancar
+GPU_COMMIT = 512      # MB commit minimum saat bobot ada di VRAM
+CPU_MARGIN = 512      # RAM di atas kebutuhan model agar laptop tetap lancar
 
 _NO_RAM = "RAM tidak cukup. Tutup aplikasi lain lalu coba lagi."
 
@@ -24,25 +23,27 @@ class RunPlan:
     note: str
 
 
-def _cpu_plan(model_pref, free_ram, note=""):
+def _cpu_plan(model_pref, free_ram, free_commit, note=""):
     key = "light" if model_pref == "auto" else model_pref
     if key == "standard" and free_ram < MODELS["standard"].ram_mb + CPU_MARGIN:
         key = "light"
         if free_ram >= MODELS["light"].ram_mb + CPU_MARGIN:
             note = note or "RAM tidak cukup untuk model Standar, memakai model Ringan."
+    if free_commit is not None and free_commit < MODELS[key].ram_mb + CPU_MARGIN:
+        raise MemoError(_NO_RAM)
     if free_ram < MODELS[key].ram_mb + CPU_MARGIN:
-        if free_ram < MIN_RAM_CPU:
-            raise MemoError(_NO_RAM)
         note = note or (f"RAM bebas tinggal {free_ram} MB. Laptop bisa melambat; "
                         "tutup aplikasi lain bila perlu.")
     return RunPlan(key, 0, None, note)
 
 
-def choose_plan(model_pref, device_pref, gpu, free_ram):
+def choose_plan(model_pref, device_pref, gpu, free_ram, free_commit=None):
+    """free_ram: RAM fisik bebas (untuk peringatan dan memilih model).
+    free_commit: sisa commit; satu-satunya alasan menolak karena memori."""
     if device_pref == "gpu" and gpu is None:
         raise MemoError("GPU Vulkan tidak ditemukan. Pilih CPU atau Otomatis.")
     if device_pref == "cpu" or gpu is None:
-        return _cpu_plan(model_pref, free_ram)
+        return _cpu_plan(model_pref, free_ram, free_commit)
 
     key = "standard" if model_pref == "auto" else model_pref
     note = ""
@@ -51,10 +52,11 @@ def choose_plan(model_pref, device_pref, gpu, free_ram):
         if key == "standard" and vram >= MODELS["light"].ram_mb:
             key, note = "light", "Memori GPU terbatas, memakai model Ringan."
         elif device_pref == "auto":
-            return _cpu_plan(model_pref, free_ram, "Memori GPU tidak cukup, memakai CPU.")
+            return _cpu_plan(model_pref, free_ram, free_commit,
+                             "Memori GPU tidak cukup, memakai CPU.")
         elif model_pref == "auto":
             key = "light"
-    if free_ram < MIN_RAM_GPU:
+    if free_commit is not None and free_commit < GPU_COMMIT:
         raise MemoError(_NO_RAM)
     return RunPlan(key, -1, gpu.name, note)
 
@@ -81,6 +83,7 @@ def default_deps():
         ensure_model=llm.ensure_model,
         list_gpus=lambda: llm.list_gpus(llm.server_exe()),
         free_ram_mb=llm.free_ram_mb,
+        free_commit_mb=llm.free_commit_mb,
         make_server=_make_server,
         make_memo=make_memo,
         build_docx=build_docx,
@@ -92,7 +95,8 @@ def run_job(req, on_status, on_download, cancel, deps=None):
     on_status("Menyiapkan model ringkasan")
     deps.ensure_server(on_download, cancel)
     gpu = llm.best_gpu(deps.list_gpus())
-    plan = choose_plan(req.model_pref, req.device_pref, gpu, deps.free_ram_mb())
+    plan = choose_plan(req.model_pref, req.device_pref, gpu, deps.free_ram_mb(),
+                       deps.free_commit_mb())
 
     def attempt(plan):
         deps.ensure_model(plan.model_key, on_download, cancel)
@@ -127,7 +131,8 @@ def run_job(req, on_status, on_download, cancel, deps=None):
             raise MemoError(str(e)) from e
         on_status("GPU gagal, dicoba ulang di CPU")
         try:
-            memo = attempt(choose_plan(req.model_pref, "cpu", None, deps.free_ram_mb()))
+            memo = attempt(choose_plan(req.model_pref, "cpu", None, deps.free_ram_mb(),
+                                       deps.free_commit_mb()))
         except ServerError as e2:
             raise MemoError(str(e2)) from e2
     deps.build_docx(memo, req.out_path)

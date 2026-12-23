@@ -42,11 +42,20 @@ def test_choose_plan_low_ram_warns():
     assert p.note.startswith("RAM bebas tinggal 1500 MB")
 
 
-def test_choose_plan_no_ram():
+def test_choose_plan_low_physical_ram_still_runs():
+    """RAM fisik bebas 322 MB (diukur di laptop acuan) tapi commit masih lega: jalan dengan peringatan."""
+    p = choose_plan("auto", "cpu", None, 322, free_commit=19530)
+    assert (p.model_key, p.ngl) == ("light", 0)
+    assert p.note.startswith("RAM bebas tinggal 322 MB")
+    p = choose_plan("auto", "auto", RX, 200, free_commit=19530)
+    assert (p.model_key, p.ngl) == ("standard", -1)
+
+
+def test_choose_plan_no_commit():
     with pytest.raises(MemoError, match="RAM tidak cukup. Tutup aplikasi lain lalu coba lagi."):
-        choose_plan("light", "cpu", None, 800)
+        choose_plan("light", "cpu", None, 800, free_commit=1500)
     with pytest.raises(MemoError, match="RAM tidak cukup"):
-        choose_plan("auto", "auto", RX, 200)
+        choose_plan("auto", "auto", RX, 200, free_commit=300)
 
 
 def test_choose_plan_gpu_missing():
@@ -90,6 +99,7 @@ def _deps(gpu=RX, ram=4000, fail_first=False, memo_exc=None):
         ensure_model=lambda k, p, c: log.calls.append(("ensure_model", k)),
         list_gpus=lambda: (log.calls.append(("list_gpus",)), [gpu] if gpu else [])[1],
         free_ram_mb=lambda: ram,
+        free_commit_mb=lambda: 20000,
         make_server=make_server,
         make_memo=make_memo,
         build_docx=lambda m, path: log.docx.append(path),
@@ -155,7 +165,8 @@ def test_job_downloads_when_missing(tmp_path):
 
 def test_default_deps_exist():
     d = memo_job.default_deps()
-    for name in ("ensure_server", "ensure_model", "list_gpus", "free_ram_mb", "make_server",
+    for name in ("ensure_server", "ensure_model", "list_gpus", "free_ram_mb", "free_commit_mb",
+                 "make_server",
                  "make_memo", "build_docx"):
         assert callable(getattr(d, name))
 

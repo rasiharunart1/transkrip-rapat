@@ -46,6 +46,7 @@ def test_server_command_cpu():
     assert "--n-gpu-layers 0" in s and "--device none" in s
     assert "--ctx-size 8192" in s and "--host 127.0.0.1" in s and "--port 5000" in s
     assert "--threads 4" in s and cmd[:3] == ["s.exe", "-m", "m.gguf"]
+    assert "--parallel 1" in s and "--log-colors off" in s
 
 
 def test_server_command_gpu():
@@ -116,6 +117,7 @@ def test_chat_after_crash_is_server_error():
 
 def test_free_ram_and_cores():
     assert llm.free_ram_mb() > 0
+    assert llm.free_commit_mb() > 0
     assert llm.physical_cores() >= 1
 
 

@@ -38,7 +38,8 @@ def test_clean_pic_participant_ok():
     raw = {"action_items": [{"tugas": "Kirim laporan", "pic": "Ani", "tenggat": "Jumat",
                              "waktu": "09:00:10"}]}
     r = clean_chunk(raw, CHUNK, ["Budi", "Ani"])
-    assert r.actions == [ActionItem("Kirim laporan", "Ani", "Jumat", "09:00:10")]
+    # "Jumat" tidak diucapkan di bagian ini, jadi tenggatnya dibuang
+    assert r.actions == [ActionItem("Kirim laporan", "Ani", "-", "09:00:10")]
 
 
 def test_clean_stamp_must_exist():
@@ -65,3 +66,12 @@ def test_merge_dedupes():
     assert decisions == [Decision("Rapat berikutnya hari Senin.", "09:00:00")]
     assert actions == [ActionItem("Kirim laporan", "Ani", "-", "09:00:10"),
                        ActionItem("Kirim laporan", "Budi", "-", "09:32:00")]
+
+
+def test_clean_due_must_appear_in_chunk():
+    chunk = CHUNK + [Line("09:00:30", "Budi", "draf dikirim paling lambat hari Jumat ini")]
+    raw = {"action_items": [
+        {"tugas": "Kirim draf", "pic": "Budi", "tenggat": "Jumat", "waktu": "09:00:30"},
+        {"tugas": "Pilih vendor", "pic": "Budi", "tenggat": "Senin 5 Januari 2023", "waktu": ""}]}
+    r = clean_chunk(raw, chunk, ["Budi", "Ani"])
+    assert [a.due for a in r.actions] == ["Jumat", "-"]

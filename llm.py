@@ -220,11 +220,21 @@ class _MemStatus(ctypes.Structure):
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
-def free_ram_mb():
+def _mem_status():
     st = _MemStatus()
     st.dwLength = ctypes.sizeof(st)
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
-    return int(st.ullAvailPhys // (1 << 20))
+    return st
+
+
+def free_ram_mb():
+    """RAM fisik bebas. Bisa kecil walau Windows masih bisa mengambil memori aplikasi lain."""
+    return int(_mem_status().ullAvailPhys // (1 << 20))
+
+
+def free_commit_mb():
+    """Sisa commit (RAM + page file): di bawah kebutuhan model, alokasi benar-benar gagal."""
+    return int(_mem_status().ullAvailPageFile // (1 << 20))
 
 
 def physical_cores():
@@ -239,7 +249,8 @@ def free_port():
 
 def server_command(exe, model, port, ngl, device, threads, ctx=8192):
     cmd = [str(exe), "-m", str(model), "--host", "127.0.0.1", "--port", str(port),
-           "--ctx-size", str(ctx), "--n-gpu-layers", str(ngl), "--threads", str(threads)]
+           "--ctx-size", str(ctx), "--n-gpu-layers", str(ngl), "--threads", str(threads),
+           "--parallel", "1", "--log-colors", "off"]
     if ngl == 0:
         cmd += ["--device", "none"]
     elif device:

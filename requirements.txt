@@ -6,3 +6,4 @@ PySide6
 sherpa-onnx
 onnxruntime
 python-docx
+truststore

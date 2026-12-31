@@ -2,6 +2,13 @@
 import sys
 from pathlib import Path
 
+import truststore
+
+# Semua modul yang mengunduh memuat berkas ini. OpenSSL bawaan Python bisa memilih sertifikat
+# perantara kedaluwarsa yang tersisa di Windows, sehingga unduhan dari GitHub ditolak.
+# truststore menyerahkan verifikasi ke Windows; sertifikat tetap diperiksa.
+truststore.inject_into_ssl()
+
 FROZEN = getattr(sys, "frozen", False)
 # .exe: folder tempat .exe berada (model dikirim di sampingnya); sumber: folder skrip ini
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent

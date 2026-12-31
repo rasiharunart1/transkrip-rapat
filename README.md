@@ -20,6 +20,13 @@ Untuk mengunduh model lain di awal:
 
 Model ringkasan untuk memo (1 sampai 2 GB) diunduh saat memo pertama dibuat.
 
+## GPU
+
+- **Transkripsi:** GPU NVIDIA bisa dipakai setelah pustaka CUDA (1,1 GB) diunduh dari tab Transkripsi. Pustakanya disimpan di `models\cuda` dan tidak ikut dikemas. Jika GPU gagal, transkripsi pindah ke CPU.
+- **Memo:** memakai Vulkan (NVIDIA, AMD, atau Intel). GPU khusus diutamakan daripada GPU bawaan prosesor.
+
+Versi cuDNN di `cuda_libs.py` harus sama dengan `cudnn64_9.dll` yang dibawa `ctranslate2`; ada tes yang memeriksanya.
+
 ## Pengembangan
 
     venv\Scripts\python -m pip install -r requirements-dev.txt -c constraints.txt

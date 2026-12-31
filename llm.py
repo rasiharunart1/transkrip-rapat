@@ -208,8 +208,18 @@ def list_gpus(exe):
     return parse_devices(r.stdout + "\n" + r.stderr)
 
 
+# Penanda GPU khusus (discrete). GPU bawaan prosesor (Iris Xe, UHD, Vega 8) melaporkan RAM pinjaman
+# sebagai memorinya, jadi angkanya bisa lebih besar daripada GPU khusus yang jauh lebih cepat.
+_DISCRETE = re.compile(r"NVIDIA|GeForce|Quadro|Radeon(?:\(TM\))?\s+(?:RX\s*\d|Pro\b)|"
+                       r"\bArc\b.*\b[AB]\d{2,3}", re.I)
+
+
 def best_gpu(devices):
-    return max(devices, key=lambda d: d.total_mb) if devices else None
+    """GPU khusus yang muat model terkecil diutamakan; selain itu yang memorinya terbesar."""
+    def rank(d):
+        fits = d.total_mb >= MODELS["light"].ram_mb
+        return bool(fits and _DISCRETE.search(d.label)), d.total_mb
+    return max(devices, key=rank) if devices else None
 
 
 class _MemStatus(ctypes.Structure):

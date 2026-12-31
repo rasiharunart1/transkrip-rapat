@@ -42,6 +42,14 @@ MEMBUAT MEMO RAPAT (Word)
 6. Memo dibuat oleh AI dan bisa keliru atau melewatkan hal penting.
    Periksa dan perbaiki di Word sebelum dibagikan.
 
+LAPTOP DENGAN GPU NVIDIA (opsional)
+1. Panel kanan, tab Transkripsi: ubah "Prosesor transkrip" ke GPU NVIDIA (CUDA).
+2. Klik "Unduh pustaka GPU". Cukup sekali, sekitar 1,1 GB. Lakukan sebelum hari rapat.
+3. Dengan GPU, model medium (lebih akurat) bisa dicoba. Model ini diunduh saat pertama kali
+   dipakai, jadi rekam percobaan singkat dulu sebelum rapat.
+4. Jika GPU gagal, aplikasi pindah sendiri ke CPU dan alasannya tampil di baris bawah.
+   Perbarui driver NVIDIA jika ini terjadi.
+
 JIKA ADA MASALAH
 Buka Command Prompt di folder aplikasi, lalu jalankan:
     "Transkrip Rapat.exe" --selftest

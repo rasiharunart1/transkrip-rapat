@@ -40,6 +40,25 @@ def test_best_gpu_prefers_largest():
     assert llm.best_gpu([]) is None
 
 
+@pytest.mark.parametrize("discrete,integrated", [
+    ("NVIDIA T500", "Intel(R) Iris(R) Xe Graphics"),
+    ("Radeon RX 560X Series", "AMD Radeon(TM) Vega 8 Graphics"),
+    ("AMD Radeon(TM) RX 6600M", "AMD Radeon(TM) Graphics"),
+    ("Intel(R) Arc(TM) A370M Graphics", "Intel(R) UHD Graphics 770"),
+])
+def test_best_gpu_prefers_discrete_over_shared_ram(discrete, integrated):
+    """Iris Xe melaporkan ~8 GB RAM pinjaman, lebih besar daripada 4 GB milik T500."""
+    devices = [GpuDevice("Vulkan0", integrated, 8100, 7600), GpuDevice("Vulkan1", discrete, 4096, 3700)]
+    assert llm.best_gpu(devices).label == discrete
+    assert llm.best_gpu(devices[::-1]).label == discrete
+
+
+def test_best_gpu_skips_discrete_too_small_for_any_model():
+    devices = [GpuDevice("Vulkan0", "Intel(R) Iris(R) Xe Graphics", 8100, 7600),
+               GpuDevice("Vulkan1", "NVIDIA GeForce MX110", 1024, 900)]
+    assert llm.best_gpu(devices).name == "Vulkan0"
+
+
 def test_server_command_cpu():
     cmd = llm.server_command(Path("s.exe"), Path("m.gguf"), 5000, 0, None, 4)
     s = " ".join(cmd)

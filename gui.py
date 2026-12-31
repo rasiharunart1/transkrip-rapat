@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextBrowser,
                                QVBoxLayout, QWidget)
 
+import cuda_libs
 from diarize import SpeakerTracker
 from engine import Engine, list_devices
 import llm
@@ -215,6 +216,8 @@ class Bridge(QObject):
     memo_download = Signal(str, object, object)   # byte bisa > 2 GB, terlalu besar untuk int Qt
     memo_done = Signal(str)
     memo_failed = Signal(str, bool)               # pesan, dibatalkan
+    gpu_download = Signal(str, object, object)
+    gpu_done = Signal(str)                        # pesan galat, kosong bila berhasil
 
 
 class Transcript(QTextBrowser):
@@ -388,6 +391,8 @@ class MainWindow(QMainWindow):
         self.loaded_path = None   # file transkrip yang dibuka lewat "Buka transkrip…"
         self.memo_thread = None
         self.memo_cancel = None
+        self.gpu_thread = None    # unduhan pustaka CUDA
+        self.gpu_cancel = None
 
         self.setWindowTitle("Transkrip Rapat")
         self.resize(1100, 700)
@@ -405,6 +410,8 @@ class MainWindow(QMainWindow):
         self.bridge.memo_download.connect(self.on_memo_download)
         self.bridge.memo_done.connect(self.on_memo_done)
         self.bridge.memo_failed.connect(self.on_memo_failed)
+        self.bridge.gpu_download.connect(self.on_gpu_download)
+        self.bridge.gpu_done.connect(self.on_gpu_done)
         self.live_tuning = {}     # label -> (jeda, potongan maks, ambang) dari mode otomatis
 
         self.icon_buttons = []    # (tombol, nama ikon), diwarnai ulang saat tema berganti
@@ -610,7 +617,13 @@ class MainWindow(QMainWindow):
         self.device_combo = compact_combo()
         self.device_combo.addItem("CPU", "cpu")
         self.device_combo.addItem("GPU NVIDIA (CUDA)", "cuda")
-        add_field(lay, "Prosesor transkrip", self.device_combo)
+        box = add_field(lay, "Prosesor transkrip", self.device_combo)
+        self.gpu_hint = hint_label()
+        self.gpu_btn = QPushButton()
+        self.gpu_btn.clicked.connect(self.gpu_clicked)
+        box.addWidget(self.gpu_hint)
+        box.addWidget(self.gpu_btn)
+        self.device_combo.currentIndexChanged.connect(lambda _: self._sync_gpu())
 
         self.auto_check = QCheckBox("Atur jeda dan ambang otomatis")
         self.auto_check.setToolTip(
@@ -763,6 +776,7 @@ class MainWindow(QMainWindow):
         self._select(self.memo_device_combo, s.value("memo_device", "auto"))
         self._sync_diarize()
         self._sync_auto()
+        self._sync_gpu()
 
     def save_settings(self):
         s = self.settings
@@ -1046,6 +1060,8 @@ class MainWindow(QMainWindow):
             self.timer.start()
             self.tick()
             text = "Merekam" + (f" ke {self.output_path}" if self.output_path else "")
+            if self.engine and self.engine.note:      # mis. GPU gagal, memakai CPU
+                text = f"{self.engine.note}. {text}"
         self.status.setText(text)
         self.status.setToolTip(text)
         self.status.setProperty("error", "true" if error else "false")
@@ -1089,6 +1105,56 @@ class MainWindow(QMainWindow):
                 self.set_status(f"Tersimpan: {path}")
             except OSError as e:
                 self.set_status(f"Gagal menyimpan: {e}", error=True)
+
+    # ---------- pustaka GPU ----------
+    def gpu_downloading(self):
+        return self.gpu_thread is not None and self.gpu_thread.is_alive()
+
+    def _sync_gpu(self, message=""):
+        """Tombol unduh hanya muncul bila GPU dipilih dan pustakanya belum ada."""
+        busy = self.gpu_downloading()
+        missing = self.device_combo.currentData() == "cuda" and not cuda_libs.is_ready()
+        if not message and missing:
+            message = ("Perlu pustaka NVIDIA sekali saja. Selama belum ada, "
+                       "transkripsi memakai CPU.")
+        self.gpu_hint.setText(message)
+        self.gpu_hint.setVisible(busy or bool(message))
+        self.gpu_btn.setText("Batalkan unduhan" if busy else
+                             f"Unduh pustaka GPU ({cuda_libs.DOWNLOAD_MB / 1000:.1f} GB)"
+                             .replace(".", ","))
+        self.gpu_btn.setEnabled(True)
+        self.gpu_btn.setVisible(busy or missing)
+
+    def gpu_clicked(self):
+        if self.gpu_downloading():
+            self.gpu_cancel.set()
+            self.gpu_btn.setEnabled(False)
+            return
+        self.gpu_cancel = threading.Event()
+        self.gpu_thread = threading.Thread(target=self._run_gpu_install, args=(self.gpu_cancel,),
+                                           daemon=True)
+        self.gpu_thread.start()
+        self._sync_gpu("Menyiapkan unduhan")
+
+    def _run_gpu_install(self, cancel):
+        try:
+            cuda_libs.install(self.bridge.gpu_download.emit, cancel)
+            self.bridge.gpu_done.emit("")
+        except llm.Cancelled:
+            self.bridge.gpu_done.emit("Unduhan dibatalkan.")
+        except Exception as e:
+            self.bridge.gpu_done.emit(str(e))
+
+    def on_gpu_download(self, name, done, total):
+        if total and done >= total:
+            self.gpu_hint.setText(f"Memasang {name}")
+        else:
+            self.gpu_hint.setText(f"Mengunduh {name}: {done * 100 // total if total else 0}%")
+
+    def on_gpu_done(self, error):
+        self.gpu_thread.join(timeout=5)
+        self.gpu_thread = None
+        self._sync_gpu(error or "Pustaka GPU siap dipakai.")
 
     # ---------- memo ----------
     def memo_running(self):
@@ -1246,6 +1312,9 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.stop_memo()
+        if self.gpu_downloading():
+            self.gpu_cancel.set()
+            self.gpu_thread.join(timeout=10)
         self.save_settings()
         if self.engine and self.engine.running:
             self.engine.stop()

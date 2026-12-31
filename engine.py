@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pyaudiowpatch as pyaudio
 
+import cuda_libs
 from diarize import TurnSegmenter, label_turns
 from main import (BLOCK_SEC, DECODE_OPTS, TARGET_RATE, make_segmenter, whisper_threads, to_whisper,
                   uses_vad, whisper_model_path)
@@ -81,6 +82,15 @@ def is_hallucination(seg):
     return seg.no_speech_prob > 0.6 and seg.avg_logprob < -0.8
 
 
+def compute_type(device):
+    """GPU laptop sering hanya 4 GB: bobot int8 dengan hitungan float16 menghemat memori."""
+    if device != "cuda":
+        return "int8"
+    import ctranslate2
+    supported = ctranslate2.get_supported_compute_types("cuda")
+    return next((t for t in ("int8_float16", "int8_float32") if t in supported), "default")
+
+
 class Clock:
     """Memetakan posisi (detik) dalam audio gabungan ke potongan asal dan jam dindingnya."""
 
@@ -126,6 +136,8 @@ class Engine:
         self._turns = None            # TurnSegmenter (pyannote) bila tersedia
         self._stop = threading.Event()
         self._thread = None
+        self._device, self._size = cfg.device, cfg.model   # bisa berubah bila GPU gagal
+        self.note = ""                # alasan pindah ke CPU, ditampilkan GUI saat merekam
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -145,20 +157,58 @@ class Engine:
         Engine._model_cache.clear()
         gc.collect()
 
+    GPU_ONLY = ("medium", "large-v3")   # terlalu lambat di CPU untuk realtime
+    CPU_MODEL = "small"
+
     def _load_model(self):
-        key = (self.cfg.model, self.cfg.device)
+        if self._device == "cuda":
+            if not cuda_libs.is_ready():
+                self._use_cpu("Pustaka GPU belum diunduh")
+            else:
+                try:
+                    cuda_libs.activate()
+                    return self._load()
+                except Exception as e:
+                    self._use_cpu(f"GPU gagal ({e})")
+        return self._load()
+
+    def _use_cpu(self, reason):
+        self._device = "cpu"
+        self.note = f"{reason}, memakai CPU"
+        if self._size in self.GPU_ONLY:
+            self._size = self.CPU_MODEL
+            self.note += f" dan model {self._size}"
+        self.on_status(self.note)
+
+    def _load(self):
+        key = (self._size, self._device)
         if key not in Engine._model_cache:
             from faster_whisper import WhisperModel
-            path = whisper_model_path(self.cfg.model, self.on_status)
-            self.on_status(f"Memuat model {self.cfg.model}")
-            compute = "float16" if self.cfg.device == "cuda" else "int8"
+            path = whisper_model_path(self._size, self.on_status)
+            self.on_status(f"Memuat model {self._size}")
             Engine._model_cache.clear()
-            Engine._model_cache[key] = WhisperModel(path, device=self.cfg.device,
-                                                    compute_type=compute,
-                                                    cpu_threads=whisper_threads())
-            # pemanasan: panggilan pertama ke model jauh lebih lambat
-            list(Engine._model_cache[key].transcribe(np.zeros(16000, np.float32))[0])
+            model = WhisperModel(path, device=self._device, compute_type=compute_type(self._device),
+                                 cpu_threads=whisper_threads())
+            # pemanasan: panggilan pertama ke model jauh lebih lambat, dan pustaka GPU baru
+            # benar-benar dipakai di sini. Disimpan setelah lolos agar model rusak tidak dipakai lagi.
+            list(model.transcribe(np.zeros(16000, np.float32))[0])
+            Engine._model_cache[key] = model
         return Engine._model_cache[key]
+
+    def _decode(self, model, audio, **opts):
+        """Kembalikan (model, segmen, info). Bila GPU gagal di tengah rapat (mis. memori habis),
+        potongan yang sama diulang di CPU supaya ucapannya tidak hilang."""
+        try:
+            segments, info = model.transcribe(audio, **opts)
+            return model, list(segments), info
+        except Exception as e:
+            if self._device != "cuda":
+                raise
+            self._use_cpu(f"GPU gagal ({e})")
+        model = self._load()
+        self.on_status(f"Merekam. {self.note}")
+        segments, info = model.transcribe(audio, **opts)
+        return model, list(segments), info
 
     def _next_batch(self, jobs):
         """Ambil pekerjaan berikutnya; saat antrean menumpuk, gabungkan potongan dari sumber yang
@@ -210,11 +260,10 @@ class Engine:
             try:
                 # masih ada antrean -> greedy (beam 1) supaya kembali realtime
                 beam = 1 if (jobs.qsize() or self._backlog or len(clock.parts) > 1) else self.cfg.beam
-                segments, info = model.transcribe(audio, language=language, beam_size=beam,
-                                               vad_filter=not self._vad_done,
-                                               condition_on_previous_text=False,
-                                               word_timestamps=label == diarized and bool(self._turns),
-                                               **DECODE_OPTS)
+                model, segments, info = self._decode(
+                    model, audio, language=language, beam_size=beam,
+                    vad_filter=not self._vad_done, condition_on_previous_text=False,
+                    word_timestamps=label == diarized and bool(self._turns), **DECODE_OPTS)
                 segments = [s for s in segments if not is_hallucination(s)]
                 if language is None and segments:
                     language = self._vote_language(votes, info)

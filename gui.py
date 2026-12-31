@@ -14,15 +14,15 @@ from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QKeySequence, QShortcut,
+from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QGuiApplication, QIcon, QKeySequence, QPixmap, QShortcut,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLength,
                            QTextTableFormat, QTextFrameFormat)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-                               QScrollArea, QSizePolicy, QSpinBox, QTextBrowser,
+                               QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextBrowser,
                                QVBoxLayout, QWidget)
 
 from diarize import SpeakerTracker
@@ -31,7 +31,7 @@ import llm
 from memo import Line, MemoError, date_from_path, make_meta, parse_transcript
 from memo_job import JobRequest, run_job
 
-from paths import DEFAULT_TRANSCRIPT_DIR
+from paths import ASSETS_DIR, DEFAULT_TRANSCRIPT_DIR
 
 LANGUAGES = [("Indonesia", "id"), ("Inggris", "en"), ("Deteksi otomatis", "auto"),
              ("Jepang", "ja"), ("Mandarin", "zh"), ("Arab", "ar"), ("Belanda", "nl"),
@@ -42,39 +42,58 @@ MODELS = [("tiny", "tiny, paling cepat"), ("base", "base, cepat, kurang akurat")
           ("large-v3", "large-v3, paling akurat (GPU)")]
 SETTINGS_VERSION = 4
 
-# Satu warna aksen (teal), netral untuk sisanya. Merah hanya untuk rekam/error.
+# Warna diambil dari logo RH PetroGas: hijau tua #00833D (aksen tema terang), hijau muda
+# #78C143 (aksen tema gelap), abu-abu kebiruan #4D6571 (netral). Merah hanya untuk rekam/error.
 THEMES = {
-    "light": dict(bg="#F4F4F2", surface="#FFFFFF", border="#D6D6D1", text="#1B1C1E",
-                  text2="#484B51", accent="#0B6862", accent_hover="#08524D",
-                  on_accent="#FFFFFF", red="#B3261E", hover="#E8E8E4",
-                  select="#CDE6E3", track="#E2E2DE"),
-    "dark": dict(bg="#161719", surface="#1D1E21", border="#35373C", text="#E7E7E4",
-                 text2="#B5B7BC", accent="#5CC2B8", accent_hover="#7AD3CA",
-                 on_accent="#0A1918", red="#FF7B72", hover="#2A2C30",
-                 select="#244440", track="#2E3034"),
+    "light": dict(bg="#F3F6F5", surface="#FFFFFF", border="#D3DBDD", field="#7F9098",
+                  text="#1C272C", text2="#4D6571", disabled="#84929A", accent="#007A39",
+                  accent_hover="#00622E", on_accent="#FFFFFF", red="#B3261E",
+                  red_soft="#FBEBEA", hover="#E6ECEB", select="#D3EBD9", track="#DCE3E4"),
+    "dark": dict(bg="#141A1D", surface="#1B2327", border="#323D43", field="#6B7C85",
+                 text="#E6EBEC", text2="#AFBDC4", disabled="#74838B", accent="#78C143",
+                 accent_hover="#93D364", on_accent="#0D1A08", red="#FF7B72",
+                 red_soft="#3A2225", hover="#273237", select="#2C4A2A", track="#2C373C"),
 }
 
+LOGO_CROP = QRect(6, 76, 213, 73)   # bagian logo.png yang berisi gambar, tanpa tepi putih
+LOGO_HEIGHT = 40
+PANEL_WIDTH = 320
+PAGE_MARGIN = 24
+ICON_SIZE = QSize(24, 18)    # lebih lebar dari gambarnya: sisa di kanan jadi jarak ke teks
+QSS_ICONS = ("down", "up", "check")    # dipakai stylesheet, kanvasnya persegi
 
+_LINE = ('fill="none" stroke="{c}" stroke-width="1.4" '
+         'stroke-linecap="round" stroke-linejoin="round"')
+# nama -> (peran warna di THEMES, isi SVG pada kisi 16x16)
 ICONS = {
-    "down": '<path d="M3 6l5 5 5-5" fill="none" stroke="{c}" stroke-width="1.6" '
-            'stroke-linecap="round" stroke-linejoin="round"/>',
-    "up": '<path d="M3 10l5-5 5 5" fill="none" stroke="{c}" stroke-width="1.6" '
-          'stroke-linecap="round" stroke-linejoin="round"/>',
-    "check": '<path d="M3.5 8.5l3 3 6-7" fill="none" stroke="{c}" stroke-width="2" '
-             'stroke-linecap="round" stroke-linejoin="round"/>',
+    "down": ("text", f'<path d="M3 6l5 5 5-5" {_LINE}/>'),
+    "up": ("text", f'<path d="M3 10l5-5 5 5" {_LINE}/>'),
+    "check": ("on_accent", '<path d="M3.5 8.5l3 3 6-7" fill="none" stroke="{c}" '
+                           'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'),
+    "record": ("on_accent", '<circle cx="8" cy="8" r="5" fill="{c}"/>'),
+    "stop": ("red", '<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="{c}"/>'),
+    "memo": ("text", f'<path d="M9.5 1.5h-6v13h9v-10zM9.5 1.5v3h3M5.5 8h5M5.5 11h5" {_LINE}/>'),
+    "open": ("text", f'<path d="M1.5 13V3h4.5l1.5 2h5.5v2M1.5 13l2-6h11l-2 6z" {_LINE}/>'),
+    "copy": ("text", f'<path d="M5.5 5.5h8v9h-8zM10.5 5.5v-4h-8v9h3" {_LINE}/>'),
+    "save": ("text", f'<path d="M8 1.5v8.5M4.5 6.5L8 10l3.5-3.5M2 11v3.5h12V11" {_LINE}/>'),
+    "clear": ("text", f'<path d="M2 4h12M6 4V2h4v2M3.5 4l.7 10.5h7.6L12.5 4M6.7 7v4.5M9.3 7v4.5" '
+                      f'{_LINE}/>'),
+    "settings": ("text", f'<path d="M1.5 4.5h7M12.5 4.5h2M1.5 11.5h2M7.5 11.5h7" {_LINE}/>'
+                         f'<circle cx="10.5" cy="4.5" r="2" {_LINE}/>'
+                         f'<circle cx="5.5" cy="11.5" r="2" {_LINE}/>'),
 }
 
 
 def icon_paths(theme, c):
-    """Tulis ikon garis SVG sesuai warna tema, kembalikan path untuk QSS."""
+    """Tulis ikon SVG sesuai warna tema, kembalikan path untuk QSS dan QIcon."""
     folder = Path(tempfile.gettempdir()) / "stt_rhea_icons"
     folder.mkdir(exist_ok=True)
     paths = {}
-    for name, body in ICONS.items():
-        color = c["on_accent"] if name == "check" else c["text"]
+    for name, (role, body) in ICONS.items():
         p = folder / f"{theme}_{name}.svg"
-        p.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" '
-                     f'viewBox="0 0 16 16">{body.format(c=color)}</svg>', encoding="utf-8")
+        w, h = (16, 16) if name in QSS_ICONS else (ICON_SIZE.width(), ICON_SIZE.height())
+        p.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+                     f'viewBox="0 0 {16 * w / h:.2f} 16">{body.format(c=c[role])}</svg>', encoding="utf-8")
         paths[name] = p.as_posix()
     return paths
 
@@ -82,11 +101,13 @@ def icon_paths(theme, c):
 def stylesheet(c, icons):
     return f"""
     * {{ font-family: "Segoe UI"; font-size: 15px; color: {c['text']}; }}
-    QMainWindow, #panel, #panelInner {{ background: {c['bg']}; }}
-    #topbar {{ background: {c['bg']}; border-bottom: 1px solid {c['border']}; }}
-    #panel {{ border: none; border-left: 1px solid {c['border']}; }}
+    QMainWindow, QDialog, #panel, #panelPage {{ background: {c['bg']}; }}
+    #topbar {{ background: {c['surface']}; border-bottom: 1px solid {c['border']}; }}
+    #actions {{ background: {c['surface']}; }}
+    #panel {{ border-left: 1px solid {c['border']}; }}
+    QLabel#logo {{ background: #FFFFFF; border-radius: 6px; padding: 4px 8px; }}
     QLabel {{ background: transparent; }}
-    QLabel[role="section"] {{ font-size: 17px; font-weight: 600; }}
+    QLabel[role="section"] {{ font-size: 16px; font-weight: 600; }}
     QLabel[role="hint"] {{ color: {c['text2']}; }}
     QLabel#recDot {{ background: {c['red']}; border-radius: 6px; }}
     QLabel#recText {{ color: {c['red']}; font-weight: 600; }}
@@ -97,21 +118,41 @@ def stylesheet(c, icons):
     QTextBrowser {{ background: {c['surface']}; border: none;
                    selection-background-color: {c['select']}; selection-color: {c['text']}; }}
 
-    QPushButton {{ background: {c['surface']}; border: 1px solid {c['border']};
-                  border-radius: 6px; min-height: 40px; padding: 0 16px; }}
+    QPushButton {{ background: {c['surface']}; border: 1px solid {c['field']};
+                  border-radius: 6px; min-height: 38px; padding: 0 14px; }}
     QPushButton:hover {{ background: {c['hover']}; }}
-    QPushButton:checked {{ background: {c['hover']}; border-color: {c['text2']}; }}
-    QPushButton:disabled {{ color: {c['text2']}; }}
+    QPushButton:checked {{ background: {c['hover']}; }}
+    QPushButton:disabled {{ color: {c['disabled']}; border-color: {c['border']}; }}
     QPushButton#primary {{ background: {c['accent']}; border-color: {c['accent']};
                           color: {c['on_accent']}; font-weight: 600; }}
     QPushButton#primary:hover {{ background: {c['accent_hover']}; border-color: {c['accent_hover']}; }}
-    QPushButton:focus, QComboBox:focus, QLineEdit:focus, QAbstractSpinBox:focus {{
-        border: 1px solid {c['accent']}; }}
+    QPushButton#stop {{ background: {c['red_soft']}; border-color: {c['red']};
+                       color: {c['red']}; font-weight: 600; }}
+    QPushButton#stop:disabled {{ color: {c['disabled']}; border-color: {c['border']}; }}
+    QPushButton[role="quiet"] {{ background: transparent; border-color: transparent;
+                                min-height: 32px; padding: 0 8px; }}
+    QPushButton[role="quiet"]:hover {{ background: {c['hover']}; }}
+    QPushButton:focus {{ border: 2px solid {c['accent']}; padding: 0 13px; min-height: 36px; }}
+    QPushButton[role="quiet"]:focus {{ border-color: {c['accent']}; padding: 0 7px;
+                                      min-height: 30px; }}
+    QPushButton#primary:focus {{ border-color: {c['text']}; }}
+    QPushButton#stop:focus {{ border-color: {c['red']}; }}
+
+    QTabWidget::pane {{ border: none; border-top: 1px solid {c['border']}; }}
+    QTabBar {{ background: {c['bg']}; }}
+    QTabBar::tab {{ background: transparent; color: {c['text2']}; min-height: 40px;
+                   padding: 0 12px; border: none; border-bottom: 3px solid transparent; }}
+    QTabBar::tab:hover {{ color: {c['text']}; background: {c['hover']}; }}
+    QTabBar::tab:selected {{ color: {c['text']}; font-weight: 600;
+                            border-bottom-color: {c['accent']}; }}
+    QTabBar::tab:focus {{ background: {c['select']}; }}
 
     QComboBox, QLineEdit, QAbstractSpinBox {{ background: {c['surface']};
-        border: 1px solid {c['border']}; border-radius: 4px; min-height: 38px; padding: 0 8px; }}
+        border: 1px solid {c['field']}; border-radius: 6px; min-height: 36px; padding: 0 8px; }}
     QComboBox:disabled, QLineEdit:disabled, QAbstractSpinBox:disabled {{
-        background: {c['bg']}; color: {c['text2']}; }}
+        background: {c['bg']}; color: {c['disabled']}; border-color: {c['border']}; }}
+    QComboBox:focus, QLineEdit:focus, QAbstractSpinBox:focus {{
+        border: 2px solid {c['accent']}; padding: 0 7px; min-height: 34px; }}
     QComboBox::drop-down {{ border: none; width: 32px; }}
     QComboBox::down-arrow {{ image: url({icons['down']}); width: 16px; height: 16px; }}
     QAbstractSpinBox::up-arrow {{ image: url({icons['up']}); width: 14px; height: 14px; }}
@@ -128,6 +169,8 @@ def stylesheet(c, icons):
         border-radius: 4px; background: {c['surface']}; }}
     QCheckBox::indicator:checked {{ background: {c['accent']}; border-color: {c['accent']};
         image: url({icons['check']}); }}
+    QCheckBox::indicator:focus {{ border: 2px solid {c['text']}; }}
+    QCheckBox:disabled {{ color: {c['disabled']}; }}
 
     QProgressBar {{ background: {c['track']}; border: none; border-radius: 3px; max-height: 6px; }}
     QProgressBar::chunk {{ background: {c['text2']}; border-radius: 3px; }}
@@ -188,8 +231,21 @@ class Transcript(QTextBrowser):
         self.table = None
         self.setOpenLinks(False)
         self.setFrameShape(QFrame.NoFrame)
-        self.document().setDocumentMargin(24)
-        self.setPlaceholderText("Belum ada transkrip. Pilih sumber audio, lalu tekan Mulai.")
+        self.document().setDocumentMargin(PAGE_MARGIN)
+        # placeholder bawaan Qt hanya menampilkan satu paragraf
+        self.empty = QLabel("Belum ada transkrip.\n\n"
+                            "Pilih sumber audio di Pengaturan, lalu tekan Mulai (Ctrl+R).\n"
+                            "Untuk membuat memo dari rapat lama, tekan Buka transkrip.",
+                            self.viewport())
+        self.empty.setProperty("role", "hint")
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.empty.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        m = PAGE_MARGIN
+        self.empty.setGeometry(self.viewport().rect().adjusted(m, m, -m, -m))
 
     def set_style(self, colors=None, font_px=None):
         if colors:
@@ -202,6 +258,7 @@ class Transcript(QTextBrowser):
         self.clear()
         self.table = None
         self._prev = None
+        self.empty.setVisible(not self.lines)
         f = QFont("Segoe UI")
         f.setPixelSize(self.font_px)
         self.document().setDefaultFont(f)
@@ -213,6 +270,7 @@ class Transcript(QTextBrowser):
         bar = self.verticalScrollBar()
         at_bottom = bar.value() >= bar.maximum() - 8
         self.lines.append((stamp, label, text))
+        self.empty.hide()
         self._append(stamp, label, text)
         if at_bottom:
             bar.setValue(bar.maximum())
@@ -288,6 +346,23 @@ def field_label(text, buddy):
     return lbl
 
 
+def add_field(lay, text, widget):
+    """Label dan isian yang berdekatan, supaya jelas label itu milik isian yang mana."""
+    box = QVBoxLayout()
+    box.setSpacing(4)
+    box.addWidget(field_label(text, widget))
+    box.addWidget(widget)
+    lay.addLayout(box)
+    return box
+
+
+def hint_label(text=""):
+    lbl = QLabel(text)
+    lbl.setProperty("role", "hint")
+    lbl.setWordWrap(True)
+    return lbl
+
+
 def compact_combo():
     combo = QComboBox()
     combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -332,6 +407,7 @@ class MainWindow(QMainWindow):
         self.bridge.memo_failed.connect(self.on_memo_failed)
         self.live_tuning = {}     # label -> (jeda, potongan maks, ambang) dari mode otomatis
 
+        self.icon_buttons = []    # (tombol, nama ikon), diwarnai ulang saat tema berganti
         self.transcript = Transcript(THEMES[self.theme])
 
         root = QWidget()
@@ -341,7 +417,11 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._build_topbar())
         body = QHBoxLayout()
         body.setSpacing(0)
-        body.addWidget(self.transcript, 1)
+        main = QVBoxLayout()
+        main.setSpacing(0)
+        main.addWidget(self._build_actions())
+        main.addWidget(self.transcript, 1)
+        body.addLayout(main, 1)
         self.panel = self._build_panel()
         body.addWidget(self.panel)
         outer.addLayout(body, 1)
@@ -357,18 +437,46 @@ class MainWindow(QMainWindow):
         self.refresh_devices()
         self.apply_theme()
         self._sync_memo_btn()
+        self.transcript.setFocus()
 
     # ---------- tata letak ----------
+    def _icon_button(self, text, icon, tip, slot=None, quiet=False):
+        btn = QPushButton(text)
+        btn.setIconSize(ICON_SIZE)
+        btn.setToolTip(tip)
+        if quiet:
+            btn.setProperty("role", "quiet")
+        if slot:
+            btn.clicked.connect(slot)
+        self.icon_buttons.append((btn, icon))
+        return btn
+
+    def _build_logo(self):
+        logo = QLabel(objectName="logo")
+        logo.setAccessibleName("RH PetroGas")
+        source = QPixmap(str(ASSETS_DIR / "logo.png"))
+        if source.isNull():
+            logo.setText("RH PetroGas")
+            return logo
+        ratio = self.devicePixelRatioF()
+        pix = source.copy(LOGO_CROP).scaledToHeight(round(LOGO_HEIGHT * ratio),
+                                                   Qt.SmoothTransformation)
+        pix.setDevicePixelRatio(ratio)
+        logo.setPixmap(pix)
+        return logo
+
     def _build_topbar(self):
         bar = QWidget(objectName="topbar")
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(16, 8, 16, 8)
         lay.setSpacing(8)
+        lay.addWidget(self._build_logo())
+        lay.addSpacing(8)
 
-        self.start_btn = QPushButton("Mulai", objectName="primary")
-        self.start_btn.setShortcut("Ctrl+R")
+        self.start_btn = QPushButton()
+        self.start_btn.setIconSize(ICON_SIZE)
         self.start_btn.setToolTip("Mulai atau hentikan rekaman (Ctrl+R)")
-        self.start_btn.setMinimumWidth(120)
+        self.start_btn.setMinimumWidth(128)
         self.start_btn.clicked.connect(self.toggle_recording)
         lay.addWidget(self.start_btn)
 
@@ -382,67 +490,90 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.rec_text)
         lay.addStretch(1)
 
-        self.memo_btn = QPushButton("Buat Memo")
-        self.memo_btn.setToolTip("Buat memo rapat Word dari transkrip")
-        self.memo_btn.clicked.connect(self.memo_clicked)
-        self.open_btn = QPushButton("Buka transkrip…")
-        self.open_btn.setToolTip("Buka file transkrip .txt lama, misalnya untuk dibuat memonya")
-        self.open_btn.clicked.connect(self.open_transcript)
-        copy_btn = QPushButton("Salin")
-        copy_btn.setToolTip("Salin seluruh transkrip ke clipboard")
-        copy_btn.clicked.connect(self.copy_all)
-        save_btn = QPushButton("Simpan sebagai")
-        save_btn.clicked.connect(self.save_as)
-        clear_btn = QPushButton("Bersihkan")
-        clear_btn.setToolTip("Bersihkan tampilan dan daftar pembicara. "
-                             "File yang sudah tersimpan tidak terhapus.")
-        clear_btn.clicked.connect(self.clear_all)
-        self.clear_btn = clear_btn
-        self.panel_btn = QPushButton("Pengaturan", checkable=True, checked=True)
+        self.memo_btn = self._icon_button("Buat Memo", "memo",
+                                          "Buat memo rapat Word dari transkrip", self.memo_clicked)
+        self.panel_btn = self._icon_button("Pengaturan", "settings",
+                                           "Tampilkan atau sembunyikan pengaturan (Ctrl+,)")
+        self.panel_btn.setCheckable(True)
+        self.panel_btn.setChecked(True)
         self.panel_btn.setShortcut("Ctrl+,")
-        self.panel_btn.setToolTip("Tampilkan atau sembunyikan pengaturan (Ctrl+,)")
         self.panel_btn.toggled.connect(lambda on: self.panel.setVisible(on))
-        for b in (self.memo_btn, self.open_btn, copy_btn, save_btn, clear_btn, self.panel_btn):
-            lay.addWidget(b)
+        lay.addWidget(self.memo_btn)
+        lay.addWidget(self.panel_btn)
         return bar
 
-    def _build_panel(self):
-        scroll = QScrollArea(objectName="panel")
-        scroll.setFixedWidth(300)
+    def _build_actions(self):
+        """Aksi untuk isi transkrip, tepat di atas transkripnya."""
+        bar = QWidget(objectName="actions")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(16, 8, 16, 0)
+        lay.setSpacing(4)
+        self.open_btn = self._icon_button(
+            "Buka transkrip…", "open",
+            "Buka file transkrip .txt lama, misalnya untuk dibuat memonya",
+            self.open_transcript, quiet=True)
+        copy_btn = self._icon_button("Salin", "copy", "Salin seluruh transkrip ke clipboard",
+                                     self.copy_all, quiet=True)
+        save_btn = self._icon_button("Simpan sebagai", "save", "Simpan transkrip ke file .txt lain",
+                                     self.save_as, quiet=True)
+        self.clear_btn = self._icon_button(
+            "Bersihkan", "clear", "Bersihkan tampilan dan daftar pembicara. "
+            "File yang sudah tersimpan tidak terhapus.", self.clear_all, quiet=True)
+        for b in (self.open_btn, copy_btn, save_btn, self.clear_btn):
+            lay.addWidget(b)
+        lay.addStretch(1)
+        return bar
+
+    def _set_start_state(self, recording):
+        """Tombol utama: hijau "Mulai" saat diam, merah "Berhenti" saat merekam."""
+        self.start_btn.setText("Berhenti" if recording else "Mulai")
+        self.start_btn.setShortcut("Ctrl+R")     # setText menghapus pintasan
+        self.start_btn.setObjectName("stop" if recording else "primary")
+        self.start_btn.setIcon(QIcon(self.icons["stop" if recording else "record"]))
+        self.start_btn.setStyle(self.start_btn.style())
+
+    def _panel_page(self, title):
+        scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inner = QWidget(objectName="panelInner")
-        lay = QVBoxLayout(inner)
+        page = QWidget(objectName="panelPage")
+        lay = QVBoxLayout(page)
         lay.setContentsMargins(16, 16, 16, 24)
-        lay.setSpacing(8)
+        lay.setSpacing(12)
+        scroll.setWidget(page)
+        self.tabs.addTab(scroll, title)
+        return lay
+
+    def _build_panel(self):
+        panel = QWidget(objectName="panel")
+        panel.setAttribute(Qt.WA_StyledBackground)
+        panel.setFixedWidth(PANEL_WIDTH)
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(1, 0, 0, 0)     # sisakan garis tepi kiri
+        self.tabs = QTabWidget(documentMode=True)
+        self.tabs.tabBar().setDrawBase(False)
+        outer.addWidget(self.tabs)
+        lay = self._panel_page("Rapat")
 
         # Sumber audio
         lay.addWidget(section("Sumber audio"))
         self.source_combo = compact_combo()
-        lay.addWidget(field_label("Sumber utama", self.source_combo))
-        lay.addWidget(self.source_combo)
-        hint = QLabel("Pilih Audio Windows di perangkat tempat suara Zoom, Meet, "
-                      "atau Teams terdengar.")
-        hint.setProperty("role", "hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+        box = add_field(lay, "Sumber utama", self.source_combo)
+        box.addWidget(hint_label("Pilih Audio Windows di perangkat tempat suara Zoom, Meet, "
+                                 "atau Teams terdengar."))
         self.source_label = QLineEdit()
-        lay.addWidget(field_label("Nama pembicara", self.source_label))
-        lay.addWidget(self.source_label)
+        add_field(lay, "Nama pembicara", self.source_label)
 
-        lay.addSpacing(8)
         self.mic_combo = compact_combo()
-        lay.addWidget(field_label("Mikrofon Anda", self.mic_combo))
-        lay.addWidget(self.mic_combo)
+        add_field(lay, "Mikrofon Anda", self.mic_combo)
         self.mic_label = QLineEdit()
-        lay.addWidget(field_label("Nama Anda", self.mic_label))
-        lay.addWidget(self.mic_label)
+        add_field(lay, "Nama Anda", self.mic_label)
         self.refresh_btn = QPushButton("Muat ulang perangkat")
         self.refresh_btn.clicked.connect(self.refresh_devices)
         lay.addWidget(self.refresh_btn)
 
         # Pembicara
-        lay.addSpacing(16)
+        lay.addSpacing(12)
         lay.addWidget(section("Pembicara"))
         self.diarize_check = QCheckBox("Bedakan pembicara")
         self.diarize_check.setToolTip("Kenali suara yang berbeda di sumber utama dan beri "
@@ -454,35 +585,32 @@ class MainWindow(QMainWindow):
         self.spk_spin = QDoubleSpinBox(decimals=2, minimum=0.30, maximum=0.80, singleStep=0.05)
         self.spk_spin.setToolTip("Lebih tinggi: suara yang agak berbeda dianggap orang lain. "
                                  "Lebih rendah: lebih jarang membuat pembicara baru.")
-        row.addWidget(field_label("Kepekaan", self.spk_spin), 1)
+        self.spk_label = field_label("Kepekaan", self.spk_spin)
+        row.addWidget(self.spk_label, 1)
         row.addWidget(self.spk_spin)
         lay.addLayout(row)
         self.names_box = QVBoxLayout()
         self.names_box.setSpacing(8)
         lay.addLayout(self.names_box)
-        self.names_hint = QLabel("Pembicara yang terdeteksi muncul di sini dan bisa diberi nama.")
-        self.names_hint.setProperty("role", "hint")
-        self.names_hint.setWordWrap(True)
+        self.names_hint = hint_label("Pembicara yang terdeteksi muncul di sini "
+                                     "dan bisa diberi nama.")
         lay.addWidget(self.names_hint)
 
         # Transkripsi
-        lay.addSpacing(16)
-        lay.addWidget(section("Transkripsi"))
+        lay.addStretch(1)
+        lay = self._panel_page("Transkripsi")
         self.lang_combo = compact_combo()
         for name, code in LANGUAGES:
             self.lang_combo.addItem(name, code)
-        lay.addWidget(field_label("Bahasa", self.lang_combo))
-        lay.addWidget(self.lang_combo)
+        add_field(lay, "Bahasa", self.lang_combo)
         self.model_combo = compact_combo()
         for code, name in MODELS:
             self.model_combo.addItem(name, code)
-        lay.addWidget(field_label("Model", self.model_combo))
-        lay.addWidget(self.model_combo)
+        add_field(lay, "Model", self.model_combo)
         self.device_combo = compact_combo()
         self.device_combo.addItem("CPU", "cpu")
         self.device_combo.addItem("GPU NVIDIA (CUDA)", "cuda")
-        lay.addWidget(field_label("Prosesor transkrip", self.device_combo))
-        lay.addWidget(self.device_combo)
+        add_field(lay, "Prosesor transkrip", self.device_combo)
 
         self.auto_check = QCheckBox("Atur jeda dan ambang otomatis")
         self.auto_check.setToolTip(
@@ -510,20 +638,18 @@ class MainWindow(QMainWindow):
             grid.addWidget(w, r, 1)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
-        self.auto_hint = QLabel()
-        self.auto_hint.setProperty("role", "hint")
-        self.auto_hint.setWordWrap(True)
+        self.auto_hint = hint_label()
         lay.addWidget(self.auto_hint)
 
         # File
-        lay.addSpacing(16)
+        lay.addStretch(1)
+        lay = self._panel_page("Umum")
         lay.addWidget(section("File"))
         self.autosave = QCheckBox("Simpan otomatis ke .txt")
         lay.addWidget(self.autosave)
         self.folder_edit = QLineEdit()
         self.folder_edit.setReadOnly(True)
-        lay.addWidget(field_label("Folder", self.folder_edit))
-        lay.addWidget(self.folder_edit)
+        add_field(lay, "Folder", self.folder_edit)
         row = QHBoxLayout()
         row.setSpacing(8)
         pick = QPushButton("Pilih folder")
@@ -536,24 +662,22 @@ class MainWindow(QMainWindow):
         lay.addLayout(row)
 
         # Memo AI
-        lay.addSpacing(16)
+        lay.addSpacing(12)
         lay.addWidget(section("Memo AI"))
         self.memo_model_combo = compact_combo()
         for text, key in (("Otomatis", "auto"), ("Standar, 3B (lebih akurat, ~2 GB)", "standard"),
                           ("Ringan, 1.5B (lebih cepat, ~1 GB)", "light")):
             self.memo_model_combo.addItem(text, key)
         self.memo_model_combo.setToolTip("Otomatis: Standar bila memakai GPU, Ringan bila CPU")
-        lay.addWidget(field_label("Model ringkasan", self.memo_model_combo))
-        lay.addWidget(self.memo_model_combo)
+        add_field(lay, "Model ringkasan", self.memo_model_combo)
         self.memo_device_combo = compact_combo()
         for text, key in (("Otomatis", "auto"), ("GPU (Vulkan)", "gpu"), ("CPU", "cpu")):
             self.memo_device_combo.addItem(text, key)
         self.memo_device_combo.setToolTip("Otomatis: GPU bila ada, pindah ke CPU bila GPU gagal")
-        lay.addWidget(field_label("Prosesor ringkasan", self.memo_device_combo))
-        lay.addWidget(self.memo_device_combo)
+        add_field(lay, "Prosesor ringkasan", self.memo_device_combo)
 
         # Tampilan
-        lay.addSpacing(16)
+        lay.addSpacing(12)
         lay.addWidget(section("Tampilan"))
         grid2 = QGridLayout()
         grid2.setHorizontalSpacing(8)
@@ -579,8 +703,7 @@ class MainWindow(QMainWindow):
                                self.model_combo, self.device_combo, self.pause_spin,
                                self.chunk_spin, self.thresh_spin, self.autosave, pick,
                                self.auto_check]
-        scroll.setWidget(inner)
-        return scroll
+        return panel
 
     def _build_statusbar(self):
         sb = self.statusBar()
@@ -707,10 +830,11 @@ class MainWindow(QMainWindow):
 
     def apply_theme(self):
         c = THEMES[self.theme]
-        self.setStyleSheet(stylesheet(c, icon_paths(self.theme, c)))
-        pal = self.transcript.palette()
-        pal.setColor(pal.ColorRole.PlaceholderText, QColor(c["text2"]))
-        self.transcript.setPalette(pal)
+        self.icons = icon_paths(self.theme, c)
+        self.setStyleSheet(stylesheet(c, self.icons))
+        for btn, name in self.icon_buttons:
+            btn.setIcon(QIcon(self.icons[name]))
+        self._set_start_state(bool(self.engine and self.engine.running))
         self.transcript.set_style(colors=c, font_px=self.font_spin.value())
 
     # ---------- rekam ----------
@@ -775,9 +899,7 @@ class MainWindow(QMainWindow):
         for w in self.locked_widgets:
             w.setEnabled(False)
         self.loaded_path = None
-        self.start_btn.setText("Berhenti")
-        self.start_btn.setObjectName("")
-        self.start_btn.setStyle(self.start_btn.style())
+        self._set_start_state(True)
         self.set_status("Menyiapkan")
         self._sync_memo_btn(recording=True)
         self.engine.start()
@@ -791,6 +913,8 @@ class MainWindow(QMainWindow):
         for label in labels:
             name = QLabel(label)
             name.setProperty("role", "hint")
+            name.setMaximumWidth(96)
+            name.setToolTip(label)
             bar = QProgressBar(maximum=100, textVisible=False)
             bar.setFixedWidth(96)
             bar.setToolTip(f"Level suara {label}")
@@ -845,11 +969,12 @@ class MainWindow(QMainWindow):
         if n == 0:
             text = ""
         elif lagging:
-            text = (f"Tertinggal {n} potongan. Matikan mikrofon bila tidak perlu, "
-                    "atau pilih model lebih kecil.")
+            text = f"Tertinggal {n} potongan, coba model lebih kecil"
         else:
             text = f"Memproses {n} potongan"
         self.pending.setText(text)
+        self.pending.setToolTip("Matikan mikrofon bila tidak perlu, atau pilih model lebih kecil."
+                                if lagging else "")
         if self.pending.property("lagging") != lagging:
             self.pending.setProperty("lagging", lagging)
             self.pending.setStyle(self.pending.style())
@@ -869,6 +994,7 @@ class MainWindow(QMainWindow):
     # ---------- pembicara ----------
     def _sync_diarize(self):
         on = self.diarize_check.isChecked()
+        self.spk_label.setVisible(on)
         self.spk_spin.setVisible(on)
         self.source_label.setEnabled(not on)
         self.source_label.setToolTip("Tidak dipakai saat pembicara dibedakan" if on else "")
@@ -942,9 +1068,7 @@ class MainWindow(QMainWindow):
         for bar in self.levels.values():
             bar.setValue(0)
         self.start_btn.setEnabled(True)
-        self.start_btn.setText("Mulai")
-        self.start_btn.setObjectName("primary")
-        self.start_btn.setStyle(self.start_btn.style())
+        self._set_start_state(False)
         if self.status.property("error") != "true":
             self.set_status("Selesai" + (f". File: {self.output_path}" if self.output_path else ""))
         self._sync_memo_btn(recording=False)
@@ -999,6 +1123,8 @@ class MainWindow(QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("Buat Memo")
         lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(8)
         title = QLineEdit("Memo Rapat")
         lay.addWidget(field_label("Judul memo", title))
         lay.addWidget(title)
@@ -1010,8 +1136,9 @@ class MainWindow(QMainWindow):
         info.setProperty("role", "hint")
         info.setWordWrap(True)
         lay.addWidget(info)
+        lay.addSpacing(8)
         buttons = QDialogButtonBox()
-        buttons.addButton("Buat", QDialogButtonBox.AcceptRole)
+        buttons.addButton("Buat", QDialogButtonBox.AcceptRole).setObjectName("primary")
         buttons.addButton("Batal", QDialogButtonBox.RejectRole)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
@@ -1177,8 +1304,13 @@ def main():
         sys.exit(selftest(*args[:1]))
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    if sys.platform == "win32":
+        # tanpa ini taskbar memakai ikon python.exe saat dijalankan dari sumber
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("STT-RHEA.Transkrip")
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setWindowIcon(QIcon(str(ASSETS_DIR / "app.ico")))
     font = QFont("Segoe UI")
     font.setPixelSize(15)
     app.setFont(font)
